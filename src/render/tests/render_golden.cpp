@@ -64,6 +64,19 @@ namespace
 
 	constexpr uint32_t kFvf = D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1;
 
+	struct VertexRHW
+	{
+			float x;
+			float y;
+			float z;
+			float rhw;
+			uint32_t color;
+			float u;
+			float v;
+	};
+
+	constexpr uint32_t kFvfRHW = D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1;
+
 	struct Renderer : public CGraphicBase
 	{
 			LPDIRECT3DDEVICE9 Device() const { return ms_lpd3dDevice; }
@@ -97,6 +110,14 @@ namespace
 				Device()->SetFVF(kFvf);
 				STATEMANAGER.DrawPrimitiveUP(primitive, primitiveCount, vertices.data(),
 											 static_cast<uint32_t>(sizeof(Vertex)));
+			}
+
+			void DrawRHW(D3DPRIMITIVETYPE primitive, uint32_t primitiveCount,
+						 const std::vector<VertexRHW>& vertices)
+			{
+				Device()->SetFVF(kFvfRHW);
+				STATEMANAGER.DrawPrimitiveUP(primitive, primitiveCount, vertices.data(),
+											 static_cast<uint32_t>(sizeof(VertexRHW)));
 			}
 	};
 
@@ -465,6 +486,152 @@ namespace
 		UnbindTexture(texture);
 	}
 
+	void SceneXyzRhw(Renderer& renderer)
+	{
+		// Pre-transformed screen-space quad: XYZRHW bypasses the transforms.
+		const uint32_t color = D3DCOLOR_ARGB(255, 230, 120, 40);
+		std::vector<VertexRHW> vertices = {
+			{20.0f, 20.0f, -0.5f, 1.0f, color, 0.0f, 0.0f},
+			{140.0f, 20.0f, -0.5f, 1.0f, color, 1.0f, 0.0f},
+			{140.0f, 100.0f, -0.5f, 1.0f, color, 1.0f, 1.0f},
+			{20.0f, 20.0f, -0.5f, 1.0f, color, 0.0f, 0.0f},
+			{140.0f, 100.0f, -0.5f, 1.0f, color, 1.0f, 1.0f},
+			{20.0f, 100.0f, -0.5f, 1.0f, color, 0.0f, 1.0f},
+		};
+		renderer.DrawRHW(D3DPT_TRIANGLELIST, 2, vertices);
+	}
+
+	void SceneFogExp(Renderer& renderer)
+	{
+		Perspective(renderer, 0.0f, 0.0f, 3.0f);
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_FOGENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_FOGCOLOR, D3DCOLOR_ARGB(255, 235, 240, 255));
+		STATEMANAGER.SetRenderState(D3DRS_FOGVERTEXMODE, D3DFOG_EXP);
+		STATEMANAGER.SetRenderState(D3DRS_FOGDENSITY, FloatBits(0.08f));
+
+		std::vector<Vertex> vertices = {
+			{-4.0f, -3.0f, -3.0f, D3DCOLOR_ARGB(255, 30, 50, 160), 0.0f, 0.0f},
+			{4.0f, -3.0f, -3.0f, D3DCOLOR_ARGB(255, 30, 50, 160), 0.0f, 0.0f},
+			{4.0f, 3.0f, -3.0f, D3DCOLOR_ARGB(255, 30, 50, 160), 0.0f, 0.0f},
+			{-4.0f, -3.0f, -3.0f, D3DCOLOR_ARGB(255, 30, 50, 160), 0.0f, 0.0f},
+			{4.0f, 3.0f, -3.0f, D3DCOLOR_ARGB(255, 30, 50, 160), 0.0f, 0.0f},
+			{-4.0f, 3.0f, -3.0f, D3DCOLOR_ARGB(255, 30, 50, 160), 0.0f, 0.0f},
+			{-9.0f, -9.0f, -14.0f, D3DCOLOR_ARGB(255, 30, 50, 160), 0.0f, 0.0f},
+			{9.0f, -9.0f, -14.0f, D3DCOLOR_ARGB(255, 30, 50, 160), 0.0f, 0.0f},
+			{9.0f, 9.0f, -14.0f, D3DCOLOR_ARGB(255, 30, 50, 160), 0.0f, 0.0f},
+			{-9.0f, -9.0f, -14.0f, D3DCOLOR_ARGB(255, 30, 50, 160), 0.0f, 0.0f},
+			{9.0f, 9.0f, -14.0f, D3DCOLOR_ARGB(255, 30, 50, 160), 0.0f, 0.0f},
+			{-9.0f, 9.0f, -14.0f, D3DCOLOR_ARGB(255, 30, 50, 160), 0.0f, 0.0f},
+		};
+		renderer.Draw(D3DPT_TRIANGLELIST, 4, vertices);
+	}
+
+	void SceneBlendAdd(Renderer& renderer)
+	{
+		Ortho(renderer);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+		STATEMANAGER.SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(25.0f, 25.0f, 115.0f, 95.0f, -0.5f,
+						   D3DCOLOR_ARGB(255, 40, 80, 220)));
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(70.0f, 45.0f, 140.0f, 110.0f, -0.5f,
+						   D3DCOLOR_ARGB(140, 230, 60, 50)));
+	}
+
+	void SceneCullCcw(Renderer& renderer)
+	{
+		Ortho(renderer);
+		STATEMANAGER.SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+
+		// Counter-clockwise in screen space: culled by D3DCULL_CCW.
+		std::vector<Vertex> culled = {
+			{40.0f, 90.0f, -0.5f, D3DCOLOR_ARGB(255, 220, 50, 220), 0.0f, 0.0f},
+			{120.0f, 90.0f, -0.5f, D3DCOLOR_ARGB(255, 220, 50, 220), 0.0f, 0.0f},
+			{80.0f, 30.0f, -0.5f, D3DCOLOR_ARGB(255, 220, 50, 220), 0.0f, 0.0f},
+		};
+		renderer.Draw(D3DPT_TRIANGLELIST, 1, culled);
+
+		// Clockwise: survives.
+		std::vector<Vertex> visible = {
+			{20.0f, 20.0f, -0.5f, D3DCOLOR_ARGB(255, 60, 220, 230), 0.0f, 0.0f},
+			{100.0f, 20.0f, -0.5f, D3DCOLOR_ARGB(255, 60, 220, 230), 0.0f, 0.0f},
+			{20.0f, 80.0f, -0.5f, D3DCOLOR_ARGB(255, 60, 220, 230), 0.0f, 0.0f},
+		};
+		renderer.Draw(D3DPT_TRIANGLELIST, 1, visible);
+	}
+
+	void SceneDepthGreater(Renderer& renderer)
+	{
+		Perspective(renderer, 0.0f, 0.0f, 3.0f);
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZFUNC, D3DCMP_GREATER);
+
+		// Clear depth to 0 so D3DCMP_GREATER accepts the first quad; the farther
+		// quad then passes and overwrites the nearer one.
+		renderer.Device()->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, kBackground, 0.0f, 0);
+
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(-1.5f, -1.5f, 1.5f, 1.5f, -2.0f,
+						   D3DCOLOR_ARGB(255, 60, 210, 100)));
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(-4.0f, -4.0f, 4.0f, 4.0f, -5.0f,
+						   D3DCOLOR_ARGB(255, 220, 60, 50)));
+	}
+
+	void SceneTextureClamp(Renderer& renderer)
+	{
+		Ortho(renderer);
+		LPDIRECT3DTEXTURE9 texture = MakeCheckerTexture(
+			renderer.Device(), 8, 2, D3DCOLOR_ARGB(255, 250, 250, 250), D3DCOLOR_ARGB(255, 30, 90, 200));
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(10.0f, 15.0f, 150.0f, 105.0f, -0.5f,
+								   D3DCOLOR_ARGB(255, 255, 255, 255), 2.0f, 2.0f));
+		UnbindTexture(texture);
+	}
+
+	void SceneAlphaTestLess(Renderer& renderer)
+	{
+		Ortho(renderer);
+		LPDIRECT3DTEXTURE9 texture = MakeAlphaCheckerTexture(renderer.Device(), 8, 4);
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_LESS);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHAREF, 128);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(20.0f, 20.0f, 140.0f, 100.0f, -0.5f,
+								   D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		UnbindTexture(texture);
+	}
+
+	void SceneTextureLinear(Renderer& renderer)
+	{
+		Ortho(renderer);
+		LPDIRECT3DTEXTURE9 texture = MakeCheckerTexture(
+			renderer.Device(), 8, 2, D3DCOLOR_ARGB(255, 235, 235, 235), D3DCOLOR_ARGB(255, 40, 40, 40));
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(20.0f, 20.0f, 140.0f, 100.0f, -0.5f,
+								   D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		UnbindTexture(texture);
+	}
+
 	struct Scene
 	{
 			const char* name;
@@ -484,6 +651,14 @@ namespace
 		{"fog_linear", SceneFogLinear},
 		{"viewport", SceneViewport},
 		{"alpha_test", SceneAlphaTest},
+		{"xyzrhw_quad", SceneXyzRhw},
+		{"fog_exp", SceneFogExp},
+		{"blend_add", SceneBlendAdd},
+		{"cull_ccw", SceneCullCcw},
+		{"depth_greater", SceneDepthGreater},
+		{"texture_clamp", SceneTextureClamp},
+		{"alpha_test_less", SceneAlphaTestLess},
+		{"texture_linear", SceneTextureLinear},
 	};
 
 	// ---------------------------------------------------------------------------
