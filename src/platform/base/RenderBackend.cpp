@@ -31,23 +31,41 @@ bool Platform_IsLightingDisabled()
 
 #include "backends/gl/GLRenderBackend.h"
 
+static eterbase::gl::GLRenderBackend* gs_renderBackend = nullptr;
+
 IRenderBackend& Platform_GetRenderBackend()
 {
 	// GL state is process-wide, so the backend is too. Construction performs no
 	// GL call, which keeps headless tests that never draw independent of a
 	// context.
-	static eterbase::gl::GLRenderBackend backend;
-	return backend;
+	if (!gs_renderBackend)
+		gs_renderBackend = new eterbase::gl::GLRenderBackend();
+	return *gs_renderBackend;
+}
+
+void Platform_ResetRenderBackend()
+{
+	delete gs_renderBackend;
+	gs_renderBackend = nullptr;
 }
 
 #elif defined(OPENMT2_RENDERER_VK)
 
 #include "backends/vk/VulkanRenderBackend.h"
 
+static eterbase::vk::VulkanRenderBackend* gs_renderBackend = nullptr;
+
 IRenderBackend& Platform_GetRenderBackend()
 {
-	static eterbase::vk::VulkanRenderBackend backend;
-	return backend;
+	if (!gs_renderBackend)
+		gs_renderBackend = new eterbase::vk::VulkanRenderBackend();
+	return *gs_renderBackend;
+}
+
+void Platform_ResetRenderBackend()
+{
+	delete gs_renderBackend;
+	gs_renderBackend = nullptr;
 }
 
 #endif // OPENMT2_RENDERER_GL || OPENMT2_RENDERER_VK

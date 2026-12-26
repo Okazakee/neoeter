@@ -360,13 +360,15 @@ namespace eterbase
 					uint32_t hasColor;
 					uint32_t hasTexCoord;
 					uint32_t posRHW;
+					uint32_t targetFormat; // 0 = offscreen colour format, 1 = swapchain format
 
 					bool operator<(const PipelineKey& o) const
 					{
 						return std::tie(blendEnable, srcBlend, dstBlend, depthEnable, depthWrite, depthFunc,
-										cullMode, topology, hasColor, hasTexCoord, posRHW) <
+										cullMode, topology, hasColor, hasTexCoord, posRHW, targetFormat) <
 							   std::tie(o.blendEnable, o.srcBlend, o.dstBlend, o.depthEnable, o.depthWrite,
-										o.depthFunc, o.cullMode, o.topology, o.hasColor, o.hasTexCoord, o.posRHW);
+										o.depthFunc, o.cullMode, o.topology, o.hasColor, o.hasTexCoord, o.posRHW,
+										o.targetFormat);
 					}
 			};
 
@@ -436,6 +438,36 @@ namespace eterbase
 				// Offscreen default target.
 				uint32_t targetWidth = 0;
 				uint32_t targetHeight = 0;
+
+				// Presentation target (optional swapchain attached by the window layer).
+				std::vector<std::string> instanceExtensions;
+				VkSurfaceKHR surface = VK_NULL_HANDLE;
+				VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+				VkFormat swapFormat = VK_FORMAT_UNDEFINED;
+				VkExtent2D swapExtent{0, 0};
+				std::vector<VkImage> swapImages;
+				std::vector<VkImageView> swapViews;
+				std::vector<VkFramebuffer> swapFramebuffers;
+				VkImage swapDepthImage = VK_NULL_HANDLE;
+				VkDeviceMemory swapDepthMemory = VK_NULL_HANDLE;
+				VkImageView swapDepthView = VK_NULL_HANDLE;
+				VkRenderPass swapRenderPass = VK_NULL_HANDLE;
+				VkSemaphore imageAvailable = VK_NULL_HANDLE;
+				VkSemaphore renderFinished = VK_NULL_HANDLE;
+				uint32_t swapImageIndex = 0;
+				uint32_t swapWidth = 0;
+				uint32_t swapHeight = 0;
+				bool swapAcquired = false;
+				bool presenting = false;
+				bool swapchainDirty = false;
+				// Current colour target: the offscreen image or the acquired swapchain image.
+				VkImage curColorImage = VK_NULL_HANDLE;
+				VkImageView curColorView = VK_NULL_HANDLE;
+				VkFramebuffer curFramebuffer = VK_NULL_HANDLE;
+				VkRenderPass curRenderPass = VK_NULL_HANDLE;
+				bool curBgra = false;
+				uint32_t curWidth = 0;
+				uint32_t curHeight = 0;
 				VkFormat colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
 				VkFormat depthFormat = VK_FORMAT_D32_SFLOAT;
 				VkImage colorImage = VK_NULL_HANDLE;
@@ -638,33 +670,11 @@ namespace eterbase
 					targetHeight = 0;
 				}
 
-				bool EnsureOffscreen(uint32_t width, uint32_t height)
+				bool EnsureRenderPass(VkFormat format, VkRenderPass& target)
 				{
-					if (width == 0 || height == 0) return false;
-					if (targetWidth == width && targetHeight == height) return true;
-					if (renderPassActive || cmdRecording) return false;
-
-					DestroyOffscreen();
-
-					const VkImageUsageFlags colorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-														 VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-														 VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-														 VK_IMAGE_USAGE_SAMPLED_BIT;
-					if (!CreateImage(width, height, colorFormat, colorUsage, VK_IMAGE_ASPECT_COLOR_BIT,
-									 colorImage, colorMemory, colorView))
-					{
-						std::fprintf(stderr, "[VK] failed to create the offscreen colour image\n");
-						return false;
-					}
-					if (!CreateImage(width, height, depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-									 VK_IMAGE_ASPECT_DEPTH_BIT, depthImage, depthMemory, depthView))
-					{
-						std::fprintf(stderr, "[VK] failed to create the offscreen depth image\n");
-						return false;
-					}
-
+					if (target) return true;
 					VkAttachmentDescription attachments[2]{};
-					attachments[0].format = colorFormat;
+					attachments[0].format = format;
 					attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
 					attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
 					attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -716,11 +726,40 @@ namespace eterbase
 					rpInfo.pSubpasses = &subpass;
 					rpInfo.dependencyCount = 1;
 					rpInfo.pDependencies = &dependency;
-					if (vkCreateRenderPass(device, &rpInfo, nullptr, &renderPass) != VK_SUCCESS)
+					if (vkCreateRenderPass(device, &rpInfo, nullptr, &target) != VK_SUCCESS)
 					{
 						std::fprintf(stderr, "[VK] failed to create the render pass\n");
 						return false;
 					}
+					return true;
+				}
+
+				bool EnsureOffscreen(uint32_t width, uint32_t height)
+				{
+					if (width == 0 || height == 0) return false;
+					if (targetWidth == width && targetHeight == height) return true;
+					if (renderPassActive || cmdRecording) return false;
+
+					DestroyOffscreen();
+
+					const VkImageUsageFlags colorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+														 VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+														 VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+														 VK_IMAGE_USAGE_SAMPLED_BIT;
+					if (!CreateImage(width, height, colorFormat, colorUsage, VK_IMAGE_ASPECT_COLOR_BIT,
+									 colorImage, colorMemory, colorView))
+					{
+						std::fprintf(stderr, "[VK] failed to create the offscreen colour image\n");
+						return false;
+					}
+					if (!CreateImage(width, height, depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+									 VK_IMAGE_ASPECT_DEPTH_BIT, depthImage, depthMemory, depthView))
+					{
+						std::fprintf(stderr, "[VK] failed to create the offscreen depth image\n");
+						return false;
+					}
+
+					if (!EnsureRenderPass(colorFormat, renderPass)) return false;
 
 					VkImageView views[2] = {colorView, depthView};
 					VkFramebufferCreateInfo fbInfo{};
@@ -751,7 +790,187 @@ namespace eterbase
 
 					targetWidth = width;
 					targetHeight = height;
+					if (!presenting)
+					{
+						curColorImage = colorImage;
+						curColorView = colorView;
+						curFramebuffer = framebuffer;
+						curRenderPass = renderPass;
+						curBgra = false;
+						curWidth = width;
+						curHeight = height;
+					}
 					return true;
+				}
+
+				// --- Presentation (swapchain) -------------------------------------
+				void DestroySwapchain()
+				{
+					for (VkFramebuffer fb : swapFramebuffers) vkDestroyFramebuffer(device, fb, nullptr);
+					swapFramebuffers.clear();
+					for (VkImageView view : swapViews) vkDestroyImageView(device, view, nullptr);
+					swapViews.clear();
+					swapImages.clear();
+					if (swapDepthView) { vkDestroyImageView(device, swapDepthView, nullptr); swapDepthView = VK_NULL_HANDLE; }
+					if (swapDepthImage) { vkDestroyImage(device, swapDepthImage, nullptr); swapDepthImage = VK_NULL_HANDLE; }
+					if (swapDepthMemory) { vkFreeMemory(device, swapDepthMemory, nullptr); swapDepthMemory = VK_NULL_HANDLE; }
+					if (swapchain) { vkDestroySwapchainKHR(device, swapchain, nullptr); swapchain = VK_NULL_HANDLE; }
+					if (swapRenderPass) { vkDestroyRenderPass(device, swapRenderPass, nullptr); swapRenderPass = VK_NULL_HANDLE; }
+					swapAcquired = false;
+					presenting = false;
+				}
+
+				bool CreateSwapchain(uint32_t width, uint32_t height)
+				{
+					if (!surface) return false;
+					VkSurfaceCapabilitiesKHR caps{};
+					if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &caps) != VK_SUCCESS)
+						return false;
+					VkExtent2D extent = caps.currentExtent;
+					if (extent.width == 0xFFFFFFFFu || extent.height == 0xFFFFFFFFu)
+					{
+						extent.width = std::max(caps.minImageExtent.width, std::min(caps.maxImageExtent.width, width));
+						extent.height = std::max(caps.minImageExtent.height, std::min(caps.maxImageExtent.height, height));
+					}
+					if (extent.width == 0 || extent.height == 0) return false;
+
+					uint32_t formatCount = 0;
+					vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, nullptr);
+					std::vector<VkSurfaceFormatKHR> formats(formatCount);
+					vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, formats.data());
+					VkSurfaceFormatKHR chosen{};
+					bool found = false;
+					for (const auto& f : formats)
+					{
+						if (f.format == colorFormat)
+						{
+							chosen = f;
+							found = true;
+							break;
+						}
+					}
+					if (!found)
+					{
+						// Prefer the offscreen format (one render pass); fall back to
+						// the common BGRA8 surface format (UNORM before SRGB) with its
+						// own render pass.
+						for (const auto& f : formats)
+						{
+							if (f.format == VK_FORMAT_B8G8R8A8_UNORM)
+							{
+								chosen = f;
+								found = true;
+								break;
+							}
+						}
+					}
+					if (!found)
+					{
+						for (const auto& f : formats)
+						{
+							if (f.format == VK_FORMAT_B8G8R8A8_SRGB)
+							{
+								chosen = f;
+								found = true;
+								break;
+							}
+						}
+					}
+					if (!found && !formats.empty())
+					{
+						chosen = formats[0];
+						found = true;
+					}
+					if (!found)
+					{
+						std::fprintf(stderr, "[VK] surface reports no formats\n");
+						return false;
+					}
+					swapFormat = chosen.format;
+
+					uint32_t imageCount = caps.minImageCount + 1;
+					if (caps.maxImageCount > 0 && imageCount > caps.maxImageCount) imageCount = caps.maxImageCount;
+
+					VkSwapchainCreateInfoKHR info{};
+					info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+					info.surface = surface;
+					info.minImageCount = imageCount;
+					info.imageFormat = chosen.format;
+					info.imageColorSpace = chosen.colorSpace;
+					info.imageExtent = extent;
+					info.imageArrayLayers = 1;
+					info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+					info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+					info.preTransform = caps.currentTransform;
+					info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+					info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+					info.clipped = VK_TRUE;
+					info.oldSwapchain = VK_NULL_HANDLE;
+					if (vkCreateSwapchainKHR(device, &info, nullptr, &swapchain) != VK_SUCCESS)
+					{
+						std::fprintf(stderr, "[VK] vkCreateSwapchainKHR failed\n");
+						return false;
+					}
+
+					uint32_t count = 0;
+					vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr);
+					swapImages.resize(count);
+					vkGetSwapchainImagesKHR(device, swapchain, &count, swapImages.data());
+					swapViews.resize(count);
+					for (uint32_t i = 0; i < count; ++i)
+					{
+						VkImageViewCreateInfo viewInfo{};
+						viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+						viewInfo.image = swapImages[i];
+						viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+						viewInfo.format = swapFormat;
+						viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+						viewInfo.subresourceRange.levelCount = 1;
+						viewInfo.subresourceRange.layerCount = 1;
+						if (vkCreateImageView(device, &viewInfo, nullptr, &swapViews[i]) != VK_SUCCESS)
+							return false;
+					}
+
+					if (!EnsureRenderPass(swapFormat, swapRenderPass)) return false;
+					if (!CreateImage(extent.width, extent.height, depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+									 VK_IMAGE_ASPECT_DEPTH_BIT, swapDepthImage, swapDepthMemory, swapDepthView))
+						return false;
+
+					swapFramebuffers.resize(count);
+					for (uint32_t i = 0; i < count; ++i)
+					{
+						VkImageView views[2] = {swapViews[i], swapDepthView};
+						VkFramebufferCreateInfo fbInfo{};
+						fbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+						fbInfo.renderPass = swapRenderPass;
+						fbInfo.attachmentCount = 2;
+						fbInfo.pAttachments = views;
+						fbInfo.width = extent.width;
+						fbInfo.height = extent.height;
+						fbInfo.layers = 1;
+						if (vkCreateFramebuffer(device, &fbInfo, nullptr, &swapFramebuffers[i]) != VK_SUCCESS)
+							return false;
+					}
+
+					SubmitOneTime([&](VkCommandBuffer c) {
+						CmdTransition(c, swapDepthImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+									  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
+									  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+									  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT);
+					});
+
+					swapExtent = extent;
+					swapchainDirty = false;
+					return true;
+				}
+
+				bool RecreateSwapchain()
+				{
+					if (!surface) return false;
+					if (cmdRecording || renderPassActive) return false;
+					vkDeviceWaitIdle(device);
+					DestroySwapchain();
+					return CreateSwapchain(swapWidth, swapHeight);
 				}
 
 				bool EnsureRecording()
@@ -770,13 +989,13 @@ namespace eterbase
 				bool BeginRenderPassIfNeeded()
 				{
 					if (renderPassActive) return true;
-					if (!renderPass || !framebuffer) return false;
+					if (!curRenderPass || !curFramebuffer) return false;
 					VkRenderPassBeginInfo info{};
 					info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-					info.renderPass = renderPass;
-					info.framebuffer = framebuffer;
+					info.renderPass = curRenderPass;
+					info.framebuffer = curFramebuffer;
 					info.renderArea.offset = {0, 0};
-					info.renderArea.extent = {targetWidth, targetHeight};
+					info.renderArea.extent = {curWidth, curHeight};
 					info.clearValueCount = 0;
 					info.pClearValues = nullptr;
 					vkCmdBeginRenderPass(cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
@@ -989,7 +1208,7 @@ namespace eterbase
 					info.pColorBlendState = &colorBlend;
 					info.pDynamicState = &dynamic;
 					info.layout = pipelineLayout;
-					info.renderPass = renderPass;
+					info.renderPass = key.targetFormat ? (swapRenderPass ? swapRenderPass : renderPass) : renderPass;
 					info.subpass = 0;
 
 					VkPipeline pipeline = VK_NULL_HANDLE;
@@ -1002,11 +1221,10 @@ namespace eterbase
 					return pipeline;
 				}
 
-				bool EnsureDevice()
+				bool EnsureInstance()
 				{
-					if (deviceReady) return true;
+					if (instance) return true;
 					if (deviceFailed) return false;
-
 					VkApplicationInfo app{};
 					app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
 					app.pApplicationName = "Neoeter";
@@ -1018,12 +1236,28 @@ namespace eterbase
 					VkInstanceCreateInfo instanceInfo{};
 					instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 					instanceInfo.pApplicationInfo = &app;
+					std::vector<const char*> extensionNames;
+					for (const std::string& name : instanceExtensions)
+						extensionNames.push_back(name.c_str());
+					if (!extensionNames.empty())
+					{
+						instanceInfo.enabledExtensionCount = (uint32_t)extensionNames.size();
+						instanceInfo.ppEnabledExtensionNames = extensionNames.data();
+					}
 					if (vkCreateInstance(&instanceInfo, nullptr, &instance) != VK_SUCCESS)
 					{
 						std::fprintf(stderr, "[VK] vkCreateInstance failed\n");
 						deviceFailed = true;
 						return false;
 					}
+					return true;
+				}
+
+				bool EnsureDevice()
+				{
+					if (deviceReady) return true;
+					if (deviceFailed) return false;
+					if (!EnsureInstance()) return false;
 
 					uint32_t deviceCount = 0;
 					vkEnumeratePhysicalDevices(instance, &deviceCount, nullptr);
@@ -1090,6 +1324,14 @@ namespace eterbase
 					deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 					deviceInfo.queueCreateInfoCount = 1;
 					deviceInfo.pQueueCreateInfos = &queueInfo;
+					// The swapchain extension is only requested when a presentation
+					// surface was attached before the device was created.
+					const char* deviceExtensions[1] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+					if (surface)
+					{
+						deviceInfo.enabledExtensionCount = 1;
+						deviceInfo.ppEnabledExtensionNames = deviceExtensions;
+					}
 					if (vkCreateDevice(physicalDevice, &deviceInfo, nullptr, &device) != VK_SUCCESS)
 					{
 						std::fprintf(stderr, "[VK] vkCreateDevice failed\n");
@@ -1393,6 +1635,9 @@ namespace eterbase
 					if (vbo) { vkUnmapMemory(device, vboMemory); vkDestroyBuffer(device, vbo, nullptr); vkFreeMemory(device, vboMemory, nullptr); }
 					if (stagingBuffer) { vkUnmapMemory(device, stagingMemory); vkDestroyBuffer(device, stagingBuffer, nullptr); vkFreeMemory(device, stagingMemory, nullptr); }
 					if (uploadBuffer) { vkUnmapMemory(device, uploadMemory); vkDestroyBuffer(device, uploadBuffer, nullptr); vkFreeMemory(device, uploadMemory, nullptr); }
+					DestroySwapchain();
+					if (imageAvailable) { vkDestroySemaphore(device, imageAvailable, nullptr); imageAvailable = VK_NULL_HANDLE; }
+					if (renderFinished) { vkDestroySemaphore(device, renderFinished, nullptr); renderFinished = VK_NULL_HANDLE; }
 					DestroyOffscreen();
 					if (descriptorPool) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
 					if (pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
@@ -1400,6 +1645,7 @@ namespace eterbase
 					if (commandPool) vkDestroyCommandPool(device, commandPool, nullptr);
 					vkDestroyDevice(device, nullptr);
 					device = VK_NULL_HANDLE;
+					if (surface) { vkDestroySurfaceKHR(instance, surface, nullptr); surface = VK_NULL_HANDLE; }
 					if (instance) vkDestroyInstance(instance, nullptr);
 					instance = VK_NULL_HANDLE;
 					deviceReady = false;
@@ -1623,6 +1869,7 @@ namespace eterbase
 			m_impl->vpW = width;
 			m_impl->vpH = height;
 			if (!m_impl->EnsureDevice()) return;
+			if (m_impl->presenting) return;
 			if (m_impl->targetWidth == 0)
 				m_impl->EnsureOffscreen(width, height);
 			else if (width > m_impl->targetWidth || height > m_impl->targetHeight)
@@ -1657,7 +1904,7 @@ namespace eterbase
 			if (count == 0) return;
 			VkClearRect rect{};
 			rect.rect.offset = {0, 0};
-			rect.rect.extent = {m_impl->targetWidth, m_impl->targetHeight};
+			rect.rect.extent = {m_impl->curWidth, m_impl->curHeight};
 			rect.baseArrayLayer = 0;
 			rect.layerCount = 1;
 			vkCmdClearAttachments(m_impl->cmd, count, attachments, 1, &rect);
@@ -1665,12 +1912,160 @@ namespace eterbase
 
 		void VulkanRenderBackend::BeginFrame()
 		{
+			if (!m_impl->EnsureDevice()) return;
+			// A previous frame may have been recorded without a Present (e.g. the
+			// device's initial Clear): close it so the command buffer is free.
+			if (m_impl->renderPassActive)
+				m_impl->EndRenderPassIfActive();
+			if (m_impl->cmdRecording)
+			{
+				if (vkEndCommandBuffer(m_impl->cmd) == VK_SUCCESS)
+				{
+					m_impl->cmdRecording = false;
+					VkSubmitInfo submit{};
+					submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+					submit.commandBufferCount = 1;
+					submit.pCommandBuffers = &m_impl->cmd;
+					vkQueueSubmit(m_impl->queue, 1, &submit, VK_NULL_HANDLE);
+					vkQueueWaitIdle(m_impl->queue);
+				}
+			}
+			if (!m_impl->swapchain) return;
+			if (m_impl->swapchainDirty && !m_impl->RecreateSwapchain()) return;
+			if (!m_impl->EnsureRecording()) return;
+
+			uint32_t index = 0;
+			VkResult result = vkAcquireNextImageKHR(m_impl->device, m_impl->swapchain, UINT64_MAX,
+													m_impl->imageAvailable, VK_NULL_HANDLE, &index);
+			if (result == VK_ERROR_OUT_OF_DATE_KHR)
+			{
+				m_impl->swapchainDirty = true;
+				if (!m_impl->RecreateSwapchain()) return;
+				result = vkAcquireNextImageKHR(m_impl->device, m_impl->swapchain, UINT64_MAX,
+											   m_impl->imageAvailable, VK_NULL_HANDLE, &index);
+			}
+			if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) return;
+
+			m_impl->swapImageIndex = index;
+			m_impl->swapAcquired = true;
+			m_impl->presenting = true;
+			m_impl->curColorImage = m_impl->swapImages[index];
+			m_impl->curColorView = m_impl->swapViews[index];
+			m_impl->curFramebuffer = m_impl->swapFramebuffers[index];
+			m_impl->curRenderPass = m_impl->swapRenderPass;
+			m_impl->curBgra = m_impl->swapFormat == VK_FORMAT_B8G8R8A8_UNORM ||
+							  m_impl->swapFormat == VK_FORMAT_B8G8R8A8_SRGB;
+			m_impl->curWidth = m_impl->swapExtent.width;
+			m_impl->curHeight = m_impl->swapExtent.height;
+			m_impl->renderPassActive = false;
+			m_impl->CmdTransition(m_impl->cmd, m_impl->curColorImage, VK_IMAGE_ASPECT_COLOR_BIT,
+								  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
+								  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+								  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 		}
 
 		void VulkanRenderBackend::Present()
 		{
+			if (!m_impl->EnsureDevice()) return;
+			if (!m_impl->swapchain || !m_impl->swapAcquired)
+			{
+				if (m_impl->cmdRecording)
+					m_impl->EndRenderPassIfActive();
+				return;
+			}
+
+			m_impl->EndRenderPassIfActive();
+			VkImage image = m_impl->swapImages[m_impl->swapImageIndex];
+
 			if (m_impl->cmdRecording)
-				m_impl->EndRenderPassIfActive();
+			{
+				m_impl->CmdTransition(m_impl->cmd, image, VK_IMAGE_ASPECT_COLOR_BIT,
+									  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+									  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0,
+									  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+				if (vkEndCommandBuffer(m_impl->cmd) != VK_SUCCESS)
+				{
+					std::fprintf(stderr, "[VK] vkEndCommandBuffer failed\n");
+					return;
+				}
+				m_impl->cmdRecording = false;
+				VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+				VkSubmitInfo submit{};
+				submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+				submit.waitSemaphoreCount = 1;
+				submit.pWaitSemaphores = &m_impl->imageAvailable;
+				submit.pWaitDstStageMask = &waitStage;
+				submit.commandBufferCount = 1;
+				submit.pCommandBuffers = &m_impl->cmd;
+				submit.signalSemaphoreCount = 1;
+				submit.pSignalSemaphores = &m_impl->renderFinished;
+				if (vkQueueSubmit(m_impl->queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS)
+				{
+					std::fprintf(stderr, "[VK] vkQueueSubmit (present) failed\n");
+					return;
+				}
+			}
+			else
+			{
+				// Readback already submitted the frame; move the image to the
+				// present layout in a one-time command buffer.
+				m_impl->SubmitOneTime([&](VkCommandBuffer c) {
+					m_impl->CmdTransition(c, image, VK_IMAGE_ASPECT_COLOR_BIT,
+										  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+										  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0,
+										  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+				});
+			}
+
+			VkPresentInfoKHR present{};
+			present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+			present.waitSemaphoreCount = 1;
+			present.pWaitSemaphores = &m_impl->renderFinished;
+			present.swapchainCount = 1;
+			present.pSwapchains = &m_impl->swapchain;
+			present.pImageIndices = &m_impl->swapImageIndex;
+			VkResult result = vkQueuePresentKHR(m_impl->queue, &present);
+			if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
+				m_impl->swapchainDirty = true;
+			vkQueueWaitIdle(m_impl->queue);
+			m_impl->swapAcquired = false;
+			m_impl->presenting = false;
+			m_impl->FlushPendingDestroy();
+		}
+
+		bool VulkanRenderBackend::AttachSurface(void* nativeSurface, uint32_t width, uint32_t height)
+		{
+			if (!nativeSurface) return false;
+			m_impl->surface = reinterpret_cast<VkSurfaceKHR>(nativeSurface);
+			m_impl->swapWidth = width;
+			m_impl->swapHeight = height;
+			if (!m_impl->EnsureDevice()) return false;
+			if (!m_impl->imageAvailable)
+			{
+				VkSemaphoreCreateInfo semInfo{};
+				semInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+				if (vkCreateSemaphore(m_impl->device, &semInfo, nullptr, &m_impl->imageAvailable) != VK_SUCCESS ||
+					vkCreateSemaphore(m_impl->device, &semInfo, nullptr, &m_impl->renderFinished) != VK_SUCCESS)
+				{
+					std::fprintf(stderr, "[VK] failed to create the present semaphores\n");
+					return false;
+				}
+			}
+			return m_impl->CreateSwapchain(width, height);
+		}
+
+		void* VulkanRenderBackend::GetNativeInstance(const char* const* extensions, uint32_t count)
+		{
+			if (extensions && count)
+			{
+				for (uint32_t i = 0; i < count; ++i)
+				{
+					if (extensions[i])
+						m_impl->instanceExtensions.push_back(extensions[i]);
+				}
+			}
+			if (!m_impl->EnsureInstance()) return nullptr;
+			return m_impl->instance;
 		}
 
 		void VulkanRenderBackend::BindStageTexture(uint32_t, RenderHandle)
@@ -1857,6 +2252,7 @@ namespace eterbase
 			key.hasColor = hasColor ? 1 : 0;
 			key.hasTexCoord = hasTexCoord ? 1 : 0;
 			key.posRHW = (posType == D3DFVF_XYZRHW) ? 1 : 0;
+			key.targetFormat = m_impl->presenting ? 1 : 0;
 
 			uint32_t colorOffset = 0;
 			uint32_t texOffset = 0;
@@ -1941,14 +2337,14 @@ namespace eterbase
 		{
 			if (!outArgb || !width || !height) return false;
 			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording()) return false;
-			if (!m_impl->colorImage) return false;
+			if (!m_impl->curColorImage) return false;
 
 			m_impl->EndRenderPassIfActive();
 			const VkDeviceSize bytes = (VkDeviceSize)width * height * 4;
 			if (!m_impl->EnsureStagingBuffer(bytes)) return false;
 
 			VkCommandBuffer cmd = m_impl->cmd;
-			m_impl->CmdTransition(cmd, m_impl->colorImage, VK_IMAGE_ASPECT_COLOR_BIT,
+			m_impl->CmdTransition(cmd, m_impl->curColorImage, VK_IMAGE_ASPECT_COLOR_BIT,
 								  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 								  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
 								  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -1957,9 +2353,9 @@ namespace eterbase
 			region.imageSubresource.layerCount = 1;
 			region.imageOffset = {(int32_t)x, (int32_t)y, 0};
 			region.imageExtent = {width, height, 1};
-			vkCmdCopyImageToBuffer(cmd, m_impl->colorImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			vkCmdCopyImageToBuffer(cmd, m_impl->curColorImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 								   m_impl->stagingBuffer, 1, &region);
-			m_impl->CmdTransition(cmd, m_impl->colorImage, VK_IMAGE_ASPECT_COLOR_BIT,
+			m_impl->CmdTransition(cmd, m_impl->curColorImage, VK_IMAGE_ASPECT_COLOR_BIT,
 								  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 								  VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 								  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
@@ -1971,6 +2367,17 @@ namespace eterbase
 			submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 			submit.commandBufferCount = 1;
 			submit.pCommandBuffers = &cmd;
+			VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+			if (m_impl->presenting)
+			{
+				// The swapchain image was acquired: wait on its semaphore and
+				// hand the frame to Present().
+				submit.waitSemaphoreCount = 1;
+				submit.pWaitSemaphores = &m_impl->imageAvailable;
+				submit.pWaitDstStageMask = &waitStage;
+				submit.signalSemaphoreCount = 1;
+				submit.pSignalSemaphores = &m_impl->renderFinished;
+			}
 			VkResult submitResult = vkQueueSubmit(m_impl->queue, 1, &submit, VK_NULL_HANDLE);
 			if (submitResult != VK_SUCCESS) { std::fprintf(stderr, "[VK] vkQueueSubmit failed: %d\n", (int)submitResult); return false; }
 			VkResult waitResult = vkQueueWaitIdle(m_impl->queue);
@@ -1978,6 +2385,7 @@ namespace eterbase
 			m_impl->FlushPendingDestroy();
 
 			const uint8_t* pixels = static_cast<const uint8_t*>(m_impl->stagingMapped);
+			const bool bgra = m_impl->curBgra;
 			// The framebuffer is bottom-up (GL orientation); flip rows to top-down.
 			for (uint32_t row = 0; row < height; ++row)
 			{
@@ -1985,8 +2393,10 @@ namespace eterbase
 				uint32_t* dst = outArgb + (size_t)row * width;
 				for (uint32_t col = 0; col < width; ++col)
 				{
-					dst[col] = ((uint32_t)src[col * 4 + 3] << 24) | ((uint32_t)src[col * 4 + 0] << 16) |
-							   ((uint32_t)src[col * 4 + 1] << 8) | (uint32_t)src[col * 4 + 2];
+					const uint8_t* p = src + col * 4;
+					const uint8_t r = bgra ? p[2] : p[0];
+					const uint8_t b = bgra ? p[0] : p[2];
+					dst[col] = ((uint32_t)p[3] << 24) | ((uint32_t)r << 16) | ((uint32_t)p[1] << 8) | (uint32_t)b;
 				}
 			}
 			return true;

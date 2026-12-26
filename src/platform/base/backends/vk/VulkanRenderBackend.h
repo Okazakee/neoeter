@@ -51,6 +51,13 @@ namespace eterbase
 				void BeginFrame() override;
 				void Present() override;
 
+				// Presentation surface (optional). The window layer creates the native
+				// surface (a VkSurfaceKHR for this backend) and hands it over; the
+				// backend then renders into the swapchain and presents in Present().
+				// `extensions` are the instance extensions the window system needs.
+				void* GetNativeInstance(const char* const* extensions, uint32_t count) override;
+				bool AttachSurface(void* nativeSurface, uint32_t width, uint32_t height) override;
+
 				void BindStageTexture(uint32_t stage, RenderHandle texture) override;
 				void ApplyState(const RenderState& state) override;
 				void Draw(const DrawCall& call) override;
