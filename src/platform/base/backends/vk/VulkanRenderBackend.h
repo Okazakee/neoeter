@@ -1,0 +1,67 @@
+#pragma once
+
+// Vulkan backend (experimental).
+//
+// Implements the same IRenderBackend seam as the desktop GL and GLES backends.
+// The D3D9 compatibility façade above the seam is unchanged; the RenderState
+// snapshot is translated into a Vulkan pipeline + one GLSL 450 shader pair
+// (compiled to SPIR-V at build time) that emulates the fixed-function stage.
+//
+// Scope of this first cut: offscreen rendering only (the default render target
+// is a backend-owned colour image, read back through Readback()), the same
+// fixed-function subset the golden scenes exercise. There is no swapchain and
+// no window presentation yet; see docs/vulkan-backend.md for the gap list.
+
+#include <Neoeter/Platform/RenderBackend.h>
+
+namespace eterbase
+{
+	namespace vk
+	{
+
+		class VulkanRenderBackend final : public IRenderBackend
+		{
+			public:
+				VulkanRenderBackend();
+				~VulkanRenderBackend() override;
+
+				RenderCaps Caps() const override;
+
+				RenderHandle CreateTexture() override;
+				RenderHandle CreateDepthStencil(uint32_t width, uint32_t height) override;
+				RenderHandle CreateDepthTexture(uint32_t width, uint32_t height) override;
+				void Destroy(RenderHandle handle) override;
+
+				void UploadTextureLevel(RenderHandle texture, uint32_t level, uint32_t format,
+										uint32_t width, uint32_t height, const void* data,
+										size_t size) override;
+				void FinalizeTexture(RenderHandle texture, uint32_t maxLevel) override;
+				uintptr_t GetNativeTexture(RenderHandle texture) override;
+
+				void BindDefaultRenderTarget() override;
+				void BindRenderTarget(RenderHandle colorTexture) override;
+				void BindDepthStencil(RenderHandle depthStencil) override;
+				void BindDepthTexture(RenderHandle depthTexture) override;
+				bool PostProcessDepthOfField(RenderHandle colorTexture, RenderHandle depthTexture,
+											 const DepthOfFieldParams& params,
+											 uint32_t width, uint32_t height) override;
+				void SetViewport(int32_t x, int32_t y, uint32_t width, uint32_t height) override;
+				void Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil) override;
+
+				void BeginFrame() override;
+				void Present() override;
+
+				void BindStageTexture(uint32_t stage, RenderHandle texture) override;
+				void ApplyState(const RenderState& state) override;
+				void Draw(const DrawCall& call) override;
+
+				bool Readback(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+							  uint32_t* outArgb) override;
+
+			private:
+				struct Impl;
+				Impl* m_impl = nullptr;
+		};
+
+	} // namespace vk
+} // namespace eterbase

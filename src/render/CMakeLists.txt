@@ -55,6 +55,15 @@ if(UNIX)
     find_package(Fontconfig QUIET)
 endif()
 
+if(NEOETER_RENDERER STREQUAL "VK")
+    find_package(Vulkan REQUIRED)
+    # The window layer still creates a desktop GL context until a Vulkan
+    # swapchain exists, so MSWindow.cpp keeps its GL symbols.
+    set(_NEOETER_RENDER_LIB Vulkan::Vulkan OpenGL::GL)
+else()
+    set(_NEOETER_RENDER_LIB OpenGL::GL)
+endif()
+
 file(GLOB ETERLIB_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
 if(NOT NEOETER_DEBUG_UI)
     list(FILTER ETERLIB_SOURCES EXCLUDE REGEX "/Debug\\.cpp$")
@@ -106,7 +115,7 @@ target_link_libraries(neoeter_render
         neoeter_platform_math
         Threads::Threads
         SDL2::SDL2
-        $<$<PLATFORM_ID:Linux,Darwin>:OpenGL::GL>
+        $<$<PLATFORM_ID:Linux,Darwin>:${_NEOETER_RENDER_LIB}>
         $<$<PLATFORM_ID:Linux,Darwin>:Freetype::Freetype>
 )
 

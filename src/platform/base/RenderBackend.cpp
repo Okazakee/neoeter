@@ -1,8 +1,8 @@
 // Backend selection.
 //
 // The backend is chosen at configure time: one binary per backend, no runtime
-// #if maze. Only the GL backend exists today; OPENMT2_RENDERER_GL is defined by
-// the build for that configuration.
+// #if maze. OPENMT2_RENDERER_GL selects the desktop OpenGL backend,
+// OPENMT2_RENDERER_VK the Vulkan backend; the build defines exactly one.
 
 #include <Neoeter/Platform/RenderBackend.h>
 
@@ -40,4 +40,14 @@ IRenderBackend& Platform_GetRenderBackend()
 	return backend;
 }
 
-#endif // OPENMT2_RENDERER_GL
+#elif defined(OPENMT2_RENDERER_VK)
+
+#include "backends/vk/VulkanRenderBackend.h"
+
+IRenderBackend& Platform_GetRenderBackend()
+{
+	static eterbase::vk::VulkanRenderBackend backend;
+	return backend;
+}
+
+#endif // OPENMT2_RENDERER_GL || OPENMT2_RENDERER_VK
