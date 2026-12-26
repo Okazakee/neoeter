@@ -106,6 +106,9 @@ if(UNIX)
             add_test(NAME vulkan_present_validation
                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_validation.sh $<TARGET_FILE:test_vulkan_present>)
             set_tests_properties(vulkan_present_validation PROPERTIES TIMEOUT 180)
+            # Resize mid-run: the swapchain must be recreated at the new extent.
+            add_test(NAME vulkan_present_resize COMMAND test_vulkan_present --resize)
+            set_tests_properties(vulkan_present_resize PROPERTIES TIMEOUT 120)
         else()
             set_tests_properties(render_golden PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"

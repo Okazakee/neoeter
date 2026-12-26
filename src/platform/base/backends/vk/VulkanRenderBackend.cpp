@@ -1931,6 +1931,16 @@ namespace eterbase
 				}
 			}
 			if (!m_impl->swapchain) return;
+			// A window resize changes the surface's current extent: recreate the
+			// swapchain before acquiring, not only when acquire reports it.
+			if (!m_impl->swapchainDirty && m_impl->surface && m_impl->swapExtent.width && m_impl->swapExtent.height)
+			{
+				VkSurfaceCapabilitiesKHR caps{};
+				if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_impl->physicalDevice, m_impl->surface, &caps) == VK_SUCCESS &&
+					caps.currentExtent.width != 0xFFFFFFFFu && caps.currentExtent.height != 0xFFFFFFFFu &&
+					(caps.currentExtent.width != m_impl->swapExtent.width || caps.currentExtent.height != m_impl->swapExtent.height))
+					m_impl->swapchainDirty = true;
+			}
 			if (m_impl->swapchainDirty && !m_impl->RecreateSwapchain()) return;
 			if (!m_impl->EnsureRecording()) return;
 
