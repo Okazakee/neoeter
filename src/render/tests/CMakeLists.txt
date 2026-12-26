@@ -42,10 +42,17 @@ endforeach()
 # The test is Linux-only: the EGL/GLX compatibility path does not exist on the
 # Windows target yet.
 if(UNIX)
-    find_package(OpenGL QUIET COMPONENTS OpenGL EGL)
+    find_package(OpenGL QUIET COMPONENTS EGL)
     find_package(ZLIB QUIET)
+    if(NEOETER_RENDERER STREQUAL "GLES")
+        find_library(GLESV2_LIBRARY NAMES GLESv2 REQUIRED)
+        set(_GOLDEN_GL_LIBS ${GLESV2_LIBRARY} OpenGL::EGL)
+    else()
+        find_package(OpenGL QUIET COMPONENTS OpenGL)
+        set(_GOLDEN_GL_LIBS OpenGL::GL OpenGL::EGL)
+    endif()
 
-    if(TARGET OpenGL::GL AND TARGET OpenGL::EGL AND ZLIB_FOUND)
+    if(TARGET OpenGL::EGL AND ZLIB_FOUND)
         add_executable(test_render_golden
             render_golden.cpp
             support/OffscreenGL.cpp
@@ -55,8 +62,7 @@ if(UNIX)
         target_link_libraries(test_render_golden
             PRIVATE
                 neoeter_render
-                OpenGL::GL
-                OpenGL::EGL
+                ${_GOLDEN_GL_LIBS}
                 ZLIB::ZLIB
         )
 
