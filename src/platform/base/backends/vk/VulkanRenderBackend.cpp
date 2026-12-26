@@ -34,6 +34,223 @@ namespace eterbase
 			constexpr uint32_t kMaxUboSlots = 4096;
 			constexpr uint32_t kVboBytes = 8u * 1024u * 1024u;
 
+			// --- Texture format conversion -------------------------------------
+			// The seam hands D3DFORMAT values; the backend expands every supported
+			// format to RGBA8 so one shader path serves them all.
+
+			inline uint8_t Expand4(uint32_t v) { return (uint8_t)(((v & 0xFu) << 4) | (v & 0xFu)); }
+			inline uint8_t Expand5(uint32_t v) { return (uint8_t)(((v & 0x1Fu) << 3) | ((v & 0x1Fu) >> 2)); }
+			inline uint8_t Expand6(uint32_t v) { return (uint8_t)(((v & 0x3Fu) << 2) | ((v & 0x3Fu) >> 4)); }
+
+			inline void Expand565(uint16_t c, uint8_t& r, uint8_t& g, uint8_t& b)
+			{
+				r = Expand5((c >> 11) & 0x1F);
+				g = Expand6((c >> 5) & 0x3F);
+				b = Expand5(c & 0x1F);
+			}
+
+			// Decodes one 4x4 BC1 colour block into 16 RGBA pixels.
+			inline void DecodeBc1Colour(const uint8_t* block, uint8_t out[16][4], bool allowAlpha)
+			{
+				const uint16_t c0 = (uint16_t)(block[0] | (block[1] << 8));
+				const uint16_t c1 = (uint16_t)(block[2] | (block[3] << 8));
+				const uint32_t bits = (uint32_t)block[4] | ((uint32_t)block[5] << 8) |
+									  ((uint32_t)block[6] << 16) | ((uint32_t)block[7] << 24);
+				uint8_t r0, g0, b0, r1, g1, b1;
+				Expand565(c0, r0, g0, b0);
+				Expand565(c1, r1, g1, b1);
+				uint8_t palette[4][4];
+				palette[0][0] = r0; palette[0][1] = g0; palette[0][2] = b0; palette[0][3] = 255;
+				palette[1][0] = r1; palette[1][1] = g1; palette[1][2] = b1; palette[1][3] = 255;
+				if (c0 > c1 || !allowAlpha)
+				{
+					palette[2][0] = (uint8_t)((2 * r0 + r1) / 3);
+					palette[2][1] = (uint8_t)((2 * g0 + g1) / 3);
+					palette[2][2] = (uint8_t)((2 * b0 + b1) / 3);
+					palette[2][3] = 255;
+					palette[3][0] = (uint8_t)((r0 + 2 * r1) / 3);
+					palette[3][1] = (uint8_t)((g0 + 2 * g1) / 3);
+					palette[3][2] = (uint8_t)((b0 + 2 * b1) / 3);
+					palette[3][3] = 255;
+				}
+				else
+				{
+					palette[2][0] = (uint8_t)((r0 + r1) / 2);
+					palette[2][1] = (uint8_t)((g0 + g1) / 2);
+					palette[2][2] = (uint8_t)((b0 + b1) / 2);
+					palette[2][3] = 255;
+					palette[3][0] = 0; palette[3][1] = 0; palette[3][2] = 0; palette[3][3] = 0;
+				}
+				for (int i = 0; i < 16; ++i)
+				{
+					const uint32_t idx = (bits >> (2 * i)) & 3u;
+					out[i][0] = palette[idx][0];
+					out[i][1] = palette[idx][1];
+					out[i][2] = palette[idx][2];
+					out[i][3] = palette[idx][3];
+				}
+			}
+
+			// Decodes one 4x4 BC2/BC3 alpha block (BC2: explicit 4-bit, BC3: 3-bit indices).
+			inline void DecodeBcAlpha(const uint8_t* block, bool explicit4, uint8_t alpha[16])
+			{
+				if (explicit4)
+				{
+					for (int i = 0; i < 16; ++i)
+					{
+						const uint8_t byte = block[i / 2];
+						const uint8_t nibble = (i % 2 == 0) ? (byte & 0x0F) : (byte >> 4);
+						alpha[i] = (uint8_t)(nibble * 17);
+					}
+					return;
+				}
+				const uint8_t a0 = block[0];
+				const uint8_t a1 = block[1];
+				uint8_t palette[8];
+				palette[0] = a0;
+				palette[1] = a1;
+				if (a0 > a1)
+				{
+					for (int i = 1; i <= 6; ++i)
+						palette[i + 1] = (uint8_t)(((7 - i) * a0 + i * a1) / 7);
+				}
+				else
+				{
+					for (int i = 1; i <= 4; ++i)
+						palette[i + 1] = (uint8_t)(((5 - i) * a0 + i * a1) / 5);
+					palette[6] = 0;
+					palette[7] = 255;
+				}
+				uint64_t bits = 0;
+				for (int i = 0; i < 6; ++i)
+					bits |= (uint64_t)block[2 + i] << (8 * i);
+				for (int i = 0; i < 16; ++i)
+					alpha[i] = palette[(bits >> (3 * i)) & 7u];
+			}
+
+			// Expands a D3DFORMAT texture into RGBA8. Returns false for formats the
+			// backend does not support yet.
+			bool ConvertTextureToRgba(uint32_t format, uint32_t width, uint32_t height,
+									  const void* data, size_t dataSize, std::vector<uint8_t>& out)
+			{
+				const D3DFORMAT fmt = static_cast<D3DFORMAT>(format);
+				const uint8_t* src = static_cast<const uint8_t*>(data);
+				const size_t pixels = (size_t)width * height;
+				out.assign(pixels * 4, 0);
+
+				switch (fmt)
+				{
+					case D3DFMT_A8R8G8B8:
+					case D3DFMT_X8R8G8B8:
+					{
+						if (dataSize < pixels * 4) return false;
+						for (size_t i = 0; i < pixels; ++i)
+						{
+							out[i * 4 + 0] = src[i * 4 + 2];
+							out[i * 4 + 1] = src[i * 4 + 1];
+							out[i * 4 + 2] = src[i * 4 + 0];
+							out[i * 4 + 3] = (fmt == D3DFMT_X8R8G8B8) ? 255 : src[i * 4 + 3];
+						}
+						return true;
+					}
+					case D3DFMT_R8G8B8:
+					{
+						if (dataSize < pixels * 3) return false;
+						for (size_t i = 0; i < pixels; ++i)
+						{
+							out[i * 4 + 0] = src[i * 3 + 0];
+							out[i * 4 + 1] = src[i * 3 + 1];
+							out[i * 4 + 2] = src[i * 3 + 2];
+							out[i * 4 + 3] = 255;
+						}
+						return true;
+					}
+					case D3DFMT_R5G6B5:
+					case D3DFMT_X1R5G5B5:
+					case D3DFMT_A1R5G5B5:
+					case D3DFMT_A4R4G4B4:
+					case D3DFMT_X4R4G4B4:
+					{
+						if (dataSize < pixels * 2) return false;
+						for (size_t i = 0; i < pixels; ++i)
+						{
+							const uint16_t v = (uint16_t)(src[i * 2] | (src[i * 2 + 1] << 8));
+							uint8_t r, g, b, a = 255;
+							if (fmt == D3DFMT_R5G6B5)
+							{
+								r = Expand5((v >> 11) & 0x1F);
+								g = Expand6((v >> 5) & 0x3F);
+								b = Expand5(v & 0x1F);
+							}
+							else if (fmt == D3DFMT_A4R4G4B4 || fmt == D3DFMT_X4R4G4B4)
+							{
+								r = Expand4((v >> 8) & 0xF);
+								g = Expand4((v >> 4) & 0xF);
+								b = Expand4(v & 0xF);
+								a = (fmt == D3DFMT_X4R4G4B4) ? 255 : Expand4((v >> 12) & 0xF);
+							}
+							else
+							{
+								r = Expand5((v >> 10) & 0x1F);
+								g = Expand5((v >> 5) & 0x1F);
+								b = Expand5(v & 0x1F);
+								a = (fmt == D3DFMT_X1R5G5B5) ? 255 : (((v >> 15) & 1) ? 255 : 0);
+							}
+							out[i * 4 + 0] = r;
+							out[i * 4 + 1] = g;
+							out[i * 4 + 2] = b;
+							out[i * 4 + 3] = a;
+						}
+						return true;
+					}
+					case D3DFMT_DXT1:
+					case D3DFMT_DXT3:
+					case D3DFMT_DXT5:
+					{
+						const uint32_t bw = std::max(1u, (width + 3) / 4);
+						const uint32_t bh = std::max(1u, (height + 3) / 4);
+						const size_t blockBytes = (fmt == D3DFMT_DXT1) ? 8 : 16;
+						if (dataSize < (size_t)bw * bh * blockBytes) return false;
+						for (uint32_t by = 0; by < bh; ++by)
+						{
+							for (uint32_t bx = 0; bx < bw; ++bx)
+							{
+								const uint8_t* block = src + ((size_t)by * bw + bx) * blockBytes;
+								uint8_t pixels4[16][4];
+								uint8_t alpha[16];
+								if (fmt == D3DFMT_DXT1)
+								{
+									DecodeBc1Colour(block, pixels4, true);
+								}
+								else
+								{
+									DecodeBcAlpha(block, fmt == D3DFMT_DXT3, alpha);
+									DecodeBc1Colour(block + 8, pixels4, false);
+									for (int i = 0; i < 16; ++i)
+										pixels4[i][3] = alpha[i];
+								}
+								for (int py = 0; py < 4; ++py)
+								{
+									const uint32_t y = by * 4 + py;
+									if (y >= height) continue;
+									for (int px = 0; px < 4; ++px)
+									{
+										const uint32_t x = bx * 4 + px;
+										if (x >= width) continue;
+										const uint8_t* p = pixels4[py * 4 + px];
+										uint8_t* dst = &out[((size_t)y * width + x) * 4];
+										dst[0] = p[0]; dst[1] = p[1]; dst[2] = p[2]; dst[3] = p[3];
+									}
+								}
+							}
+						}
+						return true;
+					}
+					default:
+						return false;
+				}
+			}
+
 			struct FrameData
 			{
 					float proj[16];
@@ -160,7 +377,18 @@ namespace eterbase
 					VkImageView view = VK_NULL_HANDLE;
 					uint32_t width = 0;
 					uint32_t height = 0;
+					uint32_t mipLevels = 1;
 					bool hasMips = false;
+					// Converted RGBA8 levels kept until FinalizeTexture knows the
+					// full mip chain (the image is recreated with mipLevels levels).
+					struct Level
+					{
+							uint32_t level = 0;
+							uint32_t width = 0;
+							uint32_t height = 0;
+							std::vector<uint8_t> rgba;
+					};
+					std::vector<Level> levels;
 			};
 
 			struct DepthResource
@@ -311,14 +539,14 @@ namespace eterbase
 
 				bool CreateImage(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage,
 								 VkImageAspectFlags aspect, VkImage& image, VkDeviceMemory& memory,
-								 VkImageView& view)
+								 VkImageView& view, uint32_t mipLevels = 1)
 				{
 					VkImageCreateInfo info{};
 					info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 					info.imageType = VK_IMAGE_TYPE_2D;
 					info.format = format;
 					info.extent = {width, height, 1};
-					info.mipLevels = 1;
+					info.mipLevels = mipLevels;
 					info.arrayLayers = 1;
 					info.samples = VK_SAMPLE_COUNT_1_BIT;
 					info.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -344,7 +572,7 @@ namespace eterbase
 					viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
 					viewInfo.format = format;
 					viewInfo.subresourceRange.aspectMask = aspect;
-					viewInfo.subresourceRange.levelCount = 1;
+					viewInfo.subresourceRange.levelCount = mipLevels;
 					viewInfo.subresourceRange.layerCount = 1;
 					return vkCreateImageView(device, &viewInfo, nullptr, &view) == VK_SUCCESS;
 				}
@@ -352,7 +580,7 @@ namespace eterbase
 				void CmdTransition(VkCommandBuffer commandBuffer, VkImage image, VkImageAspectFlags aspect,
 								   VkImageLayout oldLayout, VkImageLayout newLayout, VkAccessFlags srcAccess,
 								   VkAccessFlags dstAccess, VkPipelineStageFlags srcStage,
-								   VkPipelineStageFlags dstStage)
+								   VkPipelineStageFlags dstStage, uint32_t levelCount = 1)
 				{
 					VkImageMemoryBarrier barrier{};
 					barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -362,7 +590,7 @@ namespace eterbase
 					barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 					barrier.image = image;
 					barrier.subresourceRange.aspectMask = aspect;
-					barrier.subresourceRange.levelCount = 1;
+					barrier.subresourceRange.levelCount = levelCount;
 					barrier.subresourceRange.layerCount = 1;
 					barrier.srcAccessMask = srcAccess;
 					barrier.dstAccessMask = dstAccess;
@@ -575,7 +803,10 @@ namespace eterbase
 					info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
 					info.magFilter = (mag == D3DTEXF_POINT) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
 					info.minFilter = (min == D3DTEXF_POINT) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
-					info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+					// The GL backend picks the mip filter from the min filter
+					// (NEAREST_MIPMAP_NEAREST vs LINEAR_MIPMAP_LINEAR); mirror it.
+					info.mipmapMode = (min == D3DTEXF_POINT) ? VK_SAMPLER_MIPMAP_MODE_NEAREST
+															 : VK_SAMPLER_MIPMAP_MODE_LINEAR;
 					info.addressModeU = (wrapS == D3DTADDRESS_CLAMP || wrapS == D3DTADDRESS_BORDER)
 											? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT;
 					info.addressModeW = info.addressModeU;
@@ -1015,6 +1246,48 @@ namespace eterbase
 					return ok;
 				}
 
+				// Uploads a set of converted RGBA8 levels into a mipmapped image in
+				// one submission.
+				bool UploadLevelsToImage(VkImage image, const std::vector<TextureResource::Level>& levels,
+										 uint32_t mipLevels)
+				{
+					if (levels.empty()) return false;
+					size_t total = 0;
+					for (const auto& level : levels)
+						total += level.rgba.size();
+					if (!EnsureUploadBuffer(total)) return false;
+
+					size_t offset = 0;
+					std::vector<VkBufferImageCopy> regions;
+					for (const auto& level : levels)
+					{
+						if (level.level >= mipLevels) continue;
+						std::memcpy(static_cast<uint8_t*>(uploadMapped) + offset, level.rgba.data(),
+									level.rgba.size());
+						VkBufferImageCopy region{};
+						region.bufferOffset = offset;
+						region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+						region.imageSubresource.mipLevel = level.level;
+						region.imageSubresource.layerCount = 1;
+						region.imageExtent = {level.width, level.height, 1};
+						regions.push_back(region);
+						offset += level.rgba.size();
+					}
+					if (regions.empty()) return false;
+
+					return SubmitOneTime([&](VkCommandBuffer c) {
+						CmdTransition(c, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+									  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+									  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, mipLevels);
+						vkCmdCopyBufferToImage(c, uploadBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+											   (uint32_t)regions.size(), regions.data());
+						CmdTransition(c, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+									  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+									  VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+									  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, mipLevels);
+					});
+				}
+
 				bool EnsureUploadBuffer(VkDeviceSize size)
 				{
 					if (uploadBuffer && uploadSize >= size) return true;
@@ -1232,52 +1505,87 @@ namespace eterbase
 		{
 			ResourceSlot* slot = m_impl->Lookup(texture, ResourceKind::Texture);
 			if (!slot || !data || dataSize == 0 || !m_impl->EnsureDevice()) return;
-			if (level != 0)
+
+			std::vector<uint8_t> rgba;
+			if (!ConvertTextureToRgba(format, width, height, data, dataSize, rgba))
 			{
-				// Mip levels beyond 0 are not uploaded yet (documented gap).
+				std::fprintf(stderr, "[VK] unsupported texture format %u\n", (unsigned)format);
 				return;
 			}
 
 			TextureResource& tex = slot->texture;
-			if (!tex.image)
+			bool replaced = false;
+			for (auto& existing : tex.levels)
 			{
-				if (!m_impl->CreateImage(width, height, VK_FORMAT_R8G8B8A8_UNORM,
-										 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-										 VK_IMAGE_ASPECT_COLOR_BIT, tex.image, tex.memory, tex.view))
-					return;
-				tex.width = width;
-				tex.height = height;
-			}
-
-			const size_t pixels = std::min((size_t)width * height, dataSize / 4);
-			std::vector<uint8_t> rgba(pixels * 4);
-			const D3DFORMAT fmt = static_cast<D3DFORMAT>(format);
-			const uint8_t* src = static_cast<const uint8_t*>(data);
-			if (fmt == D3DFMT_A8R8G8B8 || fmt == D3DFMT_X8R8G8B8)
-			{
-				// D3DCOLOR is BGRA in memory; swizzle to RGBA.
-				for (size_t i = 0; i < pixels; ++i)
+				if (existing.level == level)
 				{
-					rgba[i * 4 + 0] = src[i * 4 + 2];
-					rgba[i * 4 + 1] = src[i * 4 + 1];
-					rgba[i * 4 + 2] = src[i * 4 + 0];
-					rgba[i * 4 + 3] = src[i * 4 + 3];
+					existing.width = width;
+					existing.height = height;
+					existing.rgba = std::move(rgba);
+					replaced = true;
+					break;
 				}
 			}
-			else
+			if (!replaced)
+				tex.levels.push_back({level, width, height, std::move(rgba)});
+
+			if (level == 0)
 			{
-				// Other formats (16-bit, DXT) are not converted yet (documented gap).
-				std::fprintf(stderr, "[VK] unsupported texture format %u\n", (unsigned)format);
-				return;
+				if (!tex.image)
+				{
+					if (!m_impl->CreateImage(width, height, VK_FORMAT_R8G8B8A8_UNORM,
+											 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+											 VK_IMAGE_ASPECT_COLOR_BIT, tex.image, tex.memory, tex.view))
+						return;
+					tex.width = width;
+					tex.height = height;
+					tex.mipLevels = 1;
+				}
+				// Upload level 0 now so the texture is usable before FinalizeTexture.
+				for (const auto& stored : tex.levels)
+				{
+					if (stored.level == 0)
+					{
+						m_impl->UploadToImage(tex.image, stored.width, stored.height,
+											  stored.rgba.data(), stored.rgba.size());
+						break;
+					}
+				}
 			}
-			m_impl->UploadToImage(tex.image, width, height, rgba.data(), rgba.size());
 		}
 
 		void VulkanRenderBackend::FinalizeTexture(RenderHandle texture, uint32_t maxLevel)
 		{
 			ResourceSlot* slot = m_impl->Lookup(texture, ResourceKind::Texture);
 			if (!slot) return;
-			slot->texture.hasMips = maxLevel > 0;
+			TextureResource& tex = slot->texture;
+			tex.hasMips = maxLevel > 0;
+			if (!tex.image || maxLevel == 0 || tex.mipLevels == maxLevel + 1) return;
+			if (!m_impl->EnsureDevice()) return;
+
+			// The image was created with one level; recreate it with the full mip
+			// chain and upload every level that was provided.
+			const uint32_t mipLevels = maxLevel + 1;
+			VkImage image = VK_NULL_HANDLE;
+			VkDeviceMemory memory = VK_NULL_HANDLE;
+			VkImageView view = VK_NULL_HANDLE;
+			if (!m_impl->CreateImage(tex.width, tex.height, VK_FORMAT_R8G8B8A8_UNORM,
+									 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+									 VK_IMAGE_ASPECT_COLOR_BIT, image, memory, view, mipLevels))
+				return;
+			if (!m_impl->UploadLevelsToImage(image, tex.levels, mipLevels))
+			{
+				vkDestroyImageView(m_impl->device, view, nullptr);
+				vkDestroyImage(m_impl->device, image, nullptr);
+				vkFreeMemory(m_impl->device, memory, nullptr);
+				return;
+			}
+			// The old image may still be referenced by a recorded command buffer.
+			m_impl->pendingDestroy.push_back({tex.view, tex.image, tex.memory});
+			tex.image = image;
+			tex.memory = memory;
+			tex.view = view;
+			tex.mipLevels = mipLevels;
 		}
 
 		uintptr_t VulkanRenderBackend::GetNativeTexture(RenderHandle texture)
