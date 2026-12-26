@@ -24,7 +24,11 @@
 #include <Neoeter/Render/GrpDevice.h>
 #include <Neoeter/Render/StateManager.h>
 
+#if defined(OPENMT2_RENDERER_VK)
+#include <support/OffscreenVK.h>
+#else
 #include <support/OffscreenGL.h>
+#endif
 #include <support/Png.h>
 #include <support/TestAssert.h>
 
@@ -587,7 +591,11 @@ int main(int argc, char** argv)
 		return 1;
 	}
 
+#if defined(OPENMT2_RENDERER_VK)
+	render::OffscreenVK target;
+#else
 	render::OffscreenGL target;
+#endif
 	std::string error;
 	if (!target.Create(kWidth, kHeight, &error))
 	{

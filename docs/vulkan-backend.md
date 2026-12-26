@@ -1,0 +1,76 @@
+# Vulkan render backend (experimental)
+
+Selected at configure time with `-DNEOETER_RENDERER=VK`. The desktop OpenGL
+backend stays the default and the reference implementation.
+
+## What it is
+
+`src/platform/base/backends/vk/VulkanRenderBackend.cpp` implements the same
+`IRenderBackend` seam the D3D9 compatibility façade already talks to. The façade
+and everything above it are unchanged; the backend translates the `RenderState`
+snapshot into Vulkan pipeline state and one GLSL 450 shader pair
+(`backends/vk/shaders/fixed_function.{vert,frag}`) compiled to SPIR-V at build
+time with `glslc` and embedded in the binary.
+
+- **Offscreen only**: the default render target is a backend-owned colour image
+  (R8G8B8A8_UNORM) + depth image (D32_SFLOAT); `Readback()` copies it to a
+  staging buffer. There is no swapchain and no window presentation yet.
+- **State**: one pipeline per (blend, depth, cull, topology, vertex layout);
+  the fixed-function stage (texture stage 0 combine, alpha test, fog) is
+  uniform-driven in the shader, so it does not multiply pipelines.
+- **Uniforms**: a dynamic uniform buffer (one 384-byte std140 block per draw).
+- **Textures**: VkImage + VkImageView + cached VkSampler; descriptor sets are
+  cached per (slot, generation, sampler).
+- **Lifetime**: resources released mid-frame are destroyed after the frame is
+  submitted (the command buffer is recorded until `Readback()`).
+- **Orientation**: the framebuffer is rendered bottom-up (GL window
+  orientation) so the rasterizer's top-left fill rule matches the desktop GL
+  golden; `Readback()` flips rows to top-down.
+
+## Build and test
+
+```bash
+cmake -S . -B build-vk -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON -DNEOETER_RENDERER=VK
+cmake --build build-vk --parallel
+# software Vulkan (lavapipe, pinned golden environment)
+VK_LOADER_DRIVERS_SELECT='lvp_icd*' build-vk/src/neoeter/render/tests/test_render_golden
+# hardware Vulkan (RADV)
+build-vk/src/neoeter/render/tests/test_render_golden
+```
+
+The headless golden test is unchanged: in a VK build `OffscreenVK` drives the
+backend's offscreen target and `Readback()`, and the same scenes and pixel
+comparison run against the same goldens. `ctest` pins lavapipe through
+`VK_LOADER_DRIVERS_SELECT`.
+
+## Results (Mesa 26.3.3, 160x120, 12 scenes, 2026-12-26)
+
+| Device | Scenes | Notes |
+|---|---|---|
+| lavapipe (software Vulkan) | 12/12, 100.00% | raw hashes identical to the goldens |
+| RADV (Radeon 890M, hardware) | 8/12 | the 4 nearest-sampled textured scenes differ at texel boundaries |
+
+The RADV failures (`checker_nearest`, `texture_modulate`, `texture_wrap`,
+`alpha_test`) produce the same raw hashes as the desktop GL and GLES backends
+on the same driver: a radeonsi-vs-llvmpipe nearest-sampling rounding difference,
+not a backend difference.
+
+## Shared with the GLES backend
+
+- The `RenderState` snapshot and the D3D9 façade above the seam.
+- The fixed-function combine / alpha-test / fog logic (same functions in the
+  GLSL ES 3.00 and GLSL 450 shaders; only the language version and uniform
+  plumbing differ).
+- The golden test harness: same scenes, same goldens, same pixel comparison.
+
+## Not implemented yet (documented gaps)
+
+- Swapchain, window presentation, resize (window layer still creates a GL
+  context).
+- Mip levels beyond 0; 16-bit and DXT texture formats (A8R8G8B8 only).
+- Fixed-function lighting, texture stages 1-7, texgen, border colour,
+  wireframe/point fill, depth-of-field, two-sided stencil, separate alpha blend.
+- Render-target switching (`BindRenderTarget`/`BindDepthStencil` are no-ops);
+  depth textures are created but not sampled.
+- Indexed draws upload indices into the vertex buffer tail and draw with
+  32-bit indices (the seam carries both widths).

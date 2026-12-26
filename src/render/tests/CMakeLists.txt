@@ -44,19 +44,30 @@ endforeach()
 if(UNIX)
     find_package(OpenGL QUIET COMPONENTS OpenGL EGL)
     find_package(ZLIB QUIET)
+    if(NEOETER_RENDERER STREQUAL "VK")
+        find_package(Vulkan REQUIRED)
+        set(_GOLDEN_SOURCES render_golden.cpp support/OffscreenVK.cpp support/Png.cpp)
+        set(_GOLDEN_GL_LIBS Vulkan::Vulkan)
+        set(_GOLDEN_READY TRUE)
+    else()
+        set(_GOLDEN_SOURCES render_golden.cpp support/OffscreenGL.cpp support/Png.cpp)
+        set(_GOLDEN_GL_LIBS OpenGL::GL OpenGL::EGL)
+        if(TARGET OpenGL::GL AND TARGET OpenGL::EGL)
+            set(_GOLDEN_READY TRUE)
+        else()
+            set(_GOLDEN_READY FALSE)
+        endif()
+    endif()
 
-    if(TARGET OpenGL::GL AND TARGET OpenGL::EGL AND ZLIB_FOUND)
+    if(_GOLDEN_READY AND ZLIB_FOUND)
         add_executable(test_render_golden
-            render_golden.cpp
-            support/OffscreenGL.cpp
-            support/Png.cpp
+            ${_GOLDEN_SOURCES}
         )
 
         target_link_libraries(test_render_golden
             PRIVATE
                 neoeter_render
-                OpenGL::GL
-                OpenGL::EGL
+                ${_GOLDEN_GL_LIBS}
                 ZLIB::ZLIB
         )
 
@@ -70,10 +81,18 @@ if(UNIX)
             PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
 
         add_test(NAME render_golden COMMAND test_render_golden)
-        set_tests_properties(render_golden PROPERTIES
-            ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
-            TIMEOUT 180
-        )
+        if(NEOETER_RENDERER STREQUAL "VK")
+            # Pin the software Vulkan device (lavapipe) for the golden baseline.
+            set_tests_properties(render_golden PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 180
+            )
+        else()
+            set_tests_properties(render_golden PROPERTIES
+                ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 180
+            )
+        endif()
     else()
         message(WARNING
             "EGL or zlib not found; skipping the headless render goldens (TA.4)")
