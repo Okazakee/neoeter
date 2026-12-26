@@ -37,20 +37,24 @@ build-gles/src/neoeter/render/tests/test_render_golden
 The headless golden test (`src/render/tests/render_golden.cpp`) is unchanged: in
 a GLES build `OffscreenGL` creates an EGL surfaceless ES 3 context and
 `glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE)` via `GL_EXT_clip_control`, so the
-same 12 scenes and the same pixel comparison run against the same goldens.
+same scenes and the same pixel comparison run against the same goldens.
 
 ## Results (Mesa 26.3.3, 160x120, 2026-12-26)
 
+20 synthetic scenes: the original 12 plus `xyzrhw_quad`, `fog_exp`, `blend_add`,
+`cull_ccw`, `depth_greater`, `texture_clamp`, `alpha_test_less`,
+`texture_linear`.
+
 | Driver | Scenes | Notes |
 |---|---|---|
-| llvmpipe (software, pinned golden env) | 12/12, 100.00%, max_delta 0 | raw hashes identical to the goldens |
-| radeonsi (Radeon 890M, hardware) | 8/12 | the 4 textured scenes differ at texel boundaries |
+| llvmpipe (software, pinned golden env) | 20/20, 100.00%, max_delta 0 | raw hashes identical to the goldens |
+| radeonsi (Radeon 890M, hardware) | 15/20 | the 5 nearest-sampled textured scenes differ at texel boundaries |
 
 The hardware failures (`checker_nearest`, `texture_modulate`, `texture_wrap`,
-`alpha_test`) are identical in the desktop GL backend on the same driver (same
-raw hashes), so they are a radeonsi-vs-llvmpipe nearest-sampling rounding
-difference at exact texel boundaries, not a backend difference. The golden
-baseline is pinned to llvmpipe by design (see
+`alpha_test`, `alpha_test_less`) are identical in the desktop GL backend on the
+same driver (same raw hashes), so they are a radeonsi-vs-llvmpipe
+nearest-sampling rounding difference at exact texel boundaries, not a backend
+difference. The golden baseline is pinned to llvmpipe by design (see
 `src/render/tests/golden/render/README.md`).
 
 ## Supported / not yet supported
