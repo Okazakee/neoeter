@@ -636,6 +636,169 @@ namespace
 		UnbindTexture(texture);
 	}
 
+	LPDIRECT3DTEXTURE9 CreateTextureRaw(LPDIRECT3DDEVICE9 device, int width, int height, uint32_t levels,
+										uint32_t format, const void* data, size_t dataSize)
+	{
+		LPDIRECT3DTEXTURE9 texture = nullptr;
+		if (FAILED(D3DXCreateTexture(device, width, height, levels, 0, (D3DFORMAT)format,
+									 D3DPOOL_MANAGED, &texture)))
+			return nullptr;
+		D3DLOCKED_RECT locked = {};
+		if (FAILED(texture->LockRect(0, &locked, nullptr, 0)))
+		{
+			texture->Release();
+			return nullptr;
+		}
+		const bool blockFormat = format == D3DFMT_DXT1 || format == D3DFMT_DXT3 || format == D3DFMT_DXT5;
+		if (blockFormat)
+		{
+			const size_t blockBytes = (format == D3DFMT_DXT1) ? 8 : 16;
+			const size_t rows = (size_t)std::max(1, (height + 3) / 4);
+			const size_t bytes = rows * (size_t)locked.Pitch;
+			std::memcpy(locked.pBits, data, std::min(dataSize, bytes));
+		}
+		else
+		{
+			const uint8_t* src = static_cast<const uint8_t*>(data);
+			for (int y = 0; y < height; ++y)
+				std::memcpy(static_cast<uint8_t*>(locked.pBits) + (size_t)y * locked.Pitch,
+							src + (size_t)y * locked.Pitch, (size_t)locked.Pitch);
+		}
+		texture->UnlockRect(0);
+		return texture;
+	}
+
+	void SceneTexture16Bit(Renderer& renderer)
+	{
+		Ortho(renderer);
+		// A4R4G4B4 checker: white / red, 2-pixel cells.
+		std::vector<uint16_t> pixels(8 * 8);
+		for (int y = 0; y < 8; ++y)
+			for (int x = 0; x < 8; ++x)
+				pixels[(size_t)y * 8 + x] = (((x / 2) + (y / 2)) & 1) ? 0xFF00u : 0xFFFFu;
+		LPDIRECT3DTEXTURE9 texture = CreateTextureRaw(renderer.Device(), 8, 8, 1, D3DFMT_A4R4G4B4,
+													  pixels.data(), pixels.size() * 2);
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(20.0f, 20.0f, 140.0f, 100.0f, -0.5f,
+								   D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		UnbindTexture(texture);
+	}
+
+	void SceneTextureDxt1(Renderer& renderer)
+	{
+		Ortho(renderer);
+		// 8x8 DXT1: 2x2 blocks of 4x4, alternating red/blue and green/white.
+		std::vector<uint8_t> blocks;
+		for (int by = 0; by < 2; ++by)
+		{
+			for (int bx = 0; bx < 2; ++bx)
+			{
+				const uint16_t c0 = ((bx + by) & 1) ? 0xF800u : 0x001Fu;
+				const uint16_t c1 = ((bx + by) & 1) ? 0x07E0u : 0xFFFFu;
+				blocks.push_back((uint8_t)(c0 & 0xFF));
+				blocks.push_back((uint8_t)(c0 >> 8));
+				blocks.push_back((uint8_t)(c1 & 0xFF));
+				blocks.push_back((uint8_t)(c1 >> 8));
+				blocks.push_back(0x55);
+				blocks.push_back(0xAA);
+				blocks.push_back(0x55);
+				blocks.push_back(0xAA);
+			}
+		}
+		LPDIRECT3DTEXTURE9 texture = CreateTextureRaw(renderer.Device(), 8, 8, 1, D3DFMT_DXT1,
+													  blocks.data(), blocks.size());
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(20.0f, 20.0f, 140.0f, 100.0f, -0.5f,
+								   D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		UnbindTexture(texture);
+	}
+
+	void SceneTextureMip(Renderer& renderer)
+	{
+		Ortho(renderer);
+		// 16x16 texture with 5 mip levels, drawn minified so the sampler picks
+		// lower levels (LINEAR min + LINEAR mip).
+		LPDIRECT3DTEXTURE9 texture = nullptr;
+		TEST_ASSERT(SUCCEEDED(D3DXCreateTexture(renderer.Device(), 16, 16, 5, 0, D3DFMT_A8R8G8B8,
+												D3DPOOL_MANAGED, &texture)));
+		for (int level = 0; level < 5; ++level)
+		{
+			const int size = std::max(1, 16 >> level);
+			D3DLOCKED_RECT locked = {};
+			TEST_ASSERT(SUCCEEDED(texture->LockRect(level, &locked, nullptr, 0)));
+			for (int y = 0; y < size; ++y)
+			{
+				uint32_t* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(locked.pBits) +
+															(size_t)y * locked.Pitch);
+				for (int x = 0; x < size; ++x)
+				{
+					const int cell = std::max(1, size / 4);
+					const bool even = (((x / cell) + (y / cell)) & 1) == 0;
+					row[x] = even ? D3DCOLOR_ARGB(255, 240, 240, 240) : D3DCOLOR_ARGB(255, 40, 90, 200);
+				}
+			}
+			texture->UnlockRect(level);
+		}
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(20.0f, 20.0f, 140.0f, 100.0f, -0.5f,
+								   D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		UnbindTexture(texture);
+	}
+
+	void SceneIncrementalState(Renderer& renderer)
+	{
+		Ortho(renderer);
+		// Four draws in one frame, each with a different state: opaque, alpha
+		// blend, alpha test, additive blend.
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(10.0f, 10.0f, 70.0f, 60.0f, -0.5f, D3DCOLOR_ARGB(255, 60, 200, 90)));
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+		STATEMANAGER.SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(50.0f, 30.0f, 110.0f, 80.0f, -0.5f, D3DCOLOR_ARGB(140, 220, 60, 50)));
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATER);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHAREF, 128);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(90.0f, 50.0f, 150.0f, 100.0f, -0.5f, D3DCOLOR_ARGB(200, 80, 120, 240)));
+		STATEMANAGER.SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+		STATEMANAGER.SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(20.0f, 70.0f, 80.0f, 115.0f, -0.5f, D3DCOLOR_ARGB(90, 200, 200, 40)));
+	}
+
+	void SceneIncrementalOverdraw(Renderer& renderer)
+	{
+		Ortho(renderer);
+		// Two frames without a clear in between: the second frame draws on top
+		// of the first, so the target must persist across BeginScene/EndScene.
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+		STATEMANAGER.SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(20.0f, 20.0f, 100.0f, 90.0f, -0.5f, D3DCOLOR_ARGB(200, 40, 120, 220)));
+		STATEMANAGER.EndScene();
+		STATEMANAGER.BeginScene();
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(60.0f, 40.0f, 140.0f, 110.0f, -0.5f, D3DCOLOR_ARGB(160, 230, 80, 60)));
+	}
+
 	struct Scene
 	{
 			const char* name;
@@ -663,6 +826,11 @@ namespace
 		{"texture_clamp", SceneTextureClamp},
 		{"alpha_test_less", SceneAlphaTestLess},
 		{"texture_linear", SceneTextureLinear},
+		{"texture_16bit", SceneTexture16Bit},
+		{"texture_dxt1", SceneTextureDxt1},
+		{"texture_mip", SceneTextureMip},
+		{"incremental_state", SceneIncrementalState},
+		{"incremental_overdraw", SceneIncrementalOverdraw},
 	};
 
 	// ---------------------------------------------------------------------------
