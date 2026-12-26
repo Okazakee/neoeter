@@ -12,9 +12,16 @@ snapshot into Vulkan pipeline state and one GLSL 450 shader pair
 (`backends/vk/shaders/fixed_function.{vert,frag}`) compiled to SPIR-V at build
 time with `glslc` and embedded in the binary.
 
-- **Offscreen only**: the default render target is a backend-owned colour image
-  (R8G8B8A8_UNORM) + depth image (D32_SFLOAT); `Readback()` copies it to a
-  staging buffer. There is no swapchain and no window presentation yet.
+- **Offscreen target**: the default render target is a backend-owned colour
+  image (R8G8B8A8_UNORM) + depth image (D32_SFLOAT); `Readback()` copies it to
+  a staging buffer.
+- **Swapchain and presentation**: the window layer creates the SDL Vulkan
+  surface and hands it to the backend (`GetNativeInstance`/`AttachSurface`);
+  the backend owns the swapchain (format fallback R8G8B8A8 -> B8G8R8A8 ->
+  SRGB, FIFO, per-image views/framebuffers, acquire/present semaphores),
+  presents in `Present()` and recreates the swapchain when the surface extent
+  changes. `test_vulkan_present` covers hidden presentation, resize and the
+  validation layer.
 - **State**: one pipeline per (blend, depth, cull, topology, vertex layout);
   the fixed-function stage (texture stage 0 combine, alpha test, fog) is
   uniform-driven in the shader, so it does not multiply pipelines.
@@ -65,9 +72,6 @@ rounding difference, not a backend difference.
 
 ## Not implemented yet (documented gaps)
 
-- Swapchain, window presentation, resize (window layer still creates a GL
-  context).
-- Mip levels beyond 0; 16-bit and DXT texture formats (A8R8G8B8 only).
 - Fixed-function lighting, texture stages 1-7, texgen, border colour,
   wireframe/point fill, depth-of-field, two-sided stencil, separate alpha blend.
 - Render-target switching (`BindRenderTarget`/`BindDepthStencil` are no-ops);

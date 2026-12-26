@@ -14,7 +14,7 @@
 //                  recreated at the new extent (readback at the new size).
 //   --hold N       keep presenting N seconds after the checks (default 0).
 //
-// Skips (exit 0) when no surface can be created.
+// Skips (exit 77, ctest SKIP_RETURN_CODE) when no surface can be created.
 
 #include <Neoeter/Render/StdAfx.h>
 #include <Neoeter/Render/GrpDevice.h>
@@ -143,7 +143,7 @@ int main(int argc, char** argv)
 	if (SDL_Init(SDL_INIT_VIDEO) != 0)
 	{
 		std::printf("[SKIP] SDL_Init failed: %s\n", SDL_GetError());
-		return 0;
+		return 77;
 	}
 
 	int width = options.visible || options.resize ? 320 : 160;
@@ -156,7 +156,7 @@ int main(int argc, char** argv)
 	{
 		std::printf("[SKIP] SDL_CreateWindow failed: %s\n", SDL_GetError());
 		SDL_Quit();
-		return 0;
+		return 77;
 	}
 	if (options.resize)
 		SDL_SetWindowResizable(window, SDL_TRUE);
@@ -178,7 +178,7 @@ int main(int argc, char** argv)
 	if (SDL_Vulkan_CreateSurface(window, instance, &surface) != SDL_TRUE)
 	{
 		std::printf("[SKIP] SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError());
-		return 0;
+		return 77;
 	}
 	if (!backend.AttachSurface(reinterpret_cast<void*>(surface), width, height))
 	{

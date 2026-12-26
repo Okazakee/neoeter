@@ -7,10 +7,10 @@
 // snapshot is translated into a Vulkan pipeline + one GLSL 450 shader pair
 // (compiled to SPIR-V at build time) that emulates the fixed-function stage.
 //
-// Scope of this first cut: offscreen rendering only (the default render target
-// is a backend-owned colour image, read back through Readback()), the same
-// fixed-function subset the golden scenes exercise. There is no swapchain and
-// no window presentation yet; see docs/vulkan-backend.md for the gap list.
+// Scope: the fixed-function subset the golden scenes exercise, rendered either
+// to a backend-owned offscreen target (Readback()) or, when the window layer
+// attaches a surface, to a swapchain presented in Present(). See
+// docs/vulkan-backend.md for the results and the gap list.
 
 #include <Neoeter/Platform/RenderBackend.h>
 

@@ -1615,36 +1615,40 @@ namespace eterbase
 
 				void DestroyAll()
 				{
-					if (!device) return;
-					vkDeviceWaitIdle(device);
-					for (auto& slot : resources)
+					// Device-level objects first; the instance and the surface are
+					// released even when device creation failed half-way.
+					if (device)
 					{
-						if (slot.used) DestroySlot(slot);
+						vkDeviceWaitIdle(device);
+						for (auto& slot : resources)
+						{
+							if (slot.used) DestroySlot(slot);
+						}
+						resources.clear();
+						if (dummyTexture.used) DestroySlot(dummyTexture);
+						FlushPendingDestroy();
+						for (auto& entry : pipelines) vkDestroyPipeline(device, entry.second, nullptr);
+						pipelines.clear();
+						for (auto& entry : samplers) vkDestroySampler(device, entry.second, nullptr);
+						samplers.clear();
+						textureSets.clear();
+						if (vertModule) vkDestroyShaderModule(device, vertModule, nullptr);
+						if (fragModule) vkDestroyShaderModule(device, fragModule, nullptr);
+						if (ubo) { vkUnmapMemory(device, uboMemory); vkDestroyBuffer(device, ubo, nullptr); vkFreeMemory(device, uboMemory, nullptr); }
+						if (vbo) { vkUnmapMemory(device, vboMemory); vkDestroyBuffer(device, vbo, nullptr); vkFreeMemory(device, vboMemory, nullptr); }
+						if (stagingBuffer) { vkUnmapMemory(device, stagingMemory); vkDestroyBuffer(device, stagingBuffer, nullptr); vkFreeMemory(device, stagingMemory, nullptr); }
+						if (uploadBuffer) { vkUnmapMemory(device, uploadMemory); vkDestroyBuffer(device, uploadBuffer, nullptr); vkFreeMemory(device, uploadMemory, nullptr); }
+						DestroySwapchain();
+						if (imageAvailable) { vkDestroySemaphore(device, imageAvailable, nullptr); imageAvailable = VK_NULL_HANDLE; }
+						if (renderFinished) { vkDestroySemaphore(device, renderFinished, nullptr); renderFinished = VK_NULL_HANDLE; }
+						DestroyOffscreen();
+						if (descriptorPool) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
+						if (pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
+						if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
+						if (commandPool) vkDestroyCommandPool(device, commandPool, nullptr);
+						vkDestroyDevice(device, nullptr);
+						device = VK_NULL_HANDLE;
 					}
-					resources.clear();
-					if (dummyTexture.used) DestroySlot(dummyTexture);
-					FlushPendingDestroy();
-					for (auto& entry : pipelines) vkDestroyPipeline(device, entry.second, nullptr);
-					pipelines.clear();
-					for (auto& entry : samplers) vkDestroySampler(device, entry.second, nullptr);
-					samplers.clear();
-					textureSets.clear();
-					if (vertModule) vkDestroyShaderModule(device, vertModule, nullptr);
-					if (fragModule) vkDestroyShaderModule(device, fragModule, nullptr);
-					if (ubo) { vkUnmapMemory(device, uboMemory); vkDestroyBuffer(device, ubo, nullptr); vkFreeMemory(device, uboMemory, nullptr); }
-					if (vbo) { vkUnmapMemory(device, vboMemory); vkDestroyBuffer(device, vbo, nullptr); vkFreeMemory(device, vboMemory, nullptr); }
-					if (stagingBuffer) { vkUnmapMemory(device, stagingMemory); vkDestroyBuffer(device, stagingBuffer, nullptr); vkFreeMemory(device, stagingMemory, nullptr); }
-					if (uploadBuffer) { vkUnmapMemory(device, uploadMemory); vkDestroyBuffer(device, uploadBuffer, nullptr); vkFreeMemory(device, uploadMemory, nullptr); }
-					DestroySwapchain();
-					if (imageAvailable) { vkDestroySemaphore(device, imageAvailable, nullptr); imageAvailable = VK_NULL_HANDLE; }
-					if (renderFinished) { vkDestroySemaphore(device, renderFinished, nullptr); renderFinished = VK_NULL_HANDLE; }
-					DestroyOffscreen();
-					if (descriptorPool) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
-					if (pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
-					if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
-					if (commandPool) vkDestroyCommandPool(device, commandPool, nullptr);
-					vkDestroyDevice(device, nullptr);
-					device = VK_NULL_HANDLE;
 					if (surface) { vkDestroySurfaceKHR(instance, surface, nullptr); surface = VK_NULL_HANDLE; }
 					if (instance) vkDestroyInstance(instance, nullptr);
 					instance = VK_NULL_HANDLE;

@@ -102,13 +102,13 @@ if(UNIX)
             target_include_directories(test_vulkan_present PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
             target_compile_options(test_vulkan_present PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
             add_test(NAME vulkan_present COMMAND test_vulkan_present)
-            set_tests_properties(vulkan_present PROPERTIES TIMEOUT 120)
+            set_tests_properties(vulkan_present PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
             add_test(NAME vulkan_present_validation
                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_validation.sh $<TARGET_FILE:test_vulkan_present>)
-            set_tests_properties(vulkan_present_validation PROPERTIES TIMEOUT 180)
+            set_tests_properties(vulkan_present_validation PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
             # Resize mid-run: the swapchain must be recreated at the new extent.
             add_test(NAME vulkan_present_resize COMMAND test_vulkan_present --resize)
-            set_tests_properties(vulkan_present_resize PROPERTIES TIMEOUT 120)
+            set_tests_properties(vulkan_present_resize PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
         else()
             set_tests_properties(render_golden PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
