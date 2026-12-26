@@ -96,6 +96,16 @@ if(UNIX)
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 300
             )
+            # Swapchain presentation smoke test (hidden SDL window + VkSurfaceKHR).
+            add_executable(test_vulkan_present test_vulkan_present.cpp)
+            target_link_libraries(test_vulkan_present PRIVATE neoeter_render Vulkan::Vulkan SDL2::SDL2)
+            target_include_directories(test_vulkan_present PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+            target_compile_options(test_vulkan_present PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+            add_test(NAME vulkan_present COMMAND test_vulkan_present)
+            set_tests_properties(vulkan_present PROPERTIES TIMEOUT 120)
+            add_test(NAME vulkan_present_validation
+                COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_validation.sh $<TARGET_FILE:test_vulkan_present>)
+            set_tests_properties(vulkan_present_validation PROPERTIES TIMEOUT 180)
         else()
             set_tests_properties(render_golden PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
