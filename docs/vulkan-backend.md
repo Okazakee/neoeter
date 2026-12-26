@@ -43,17 +43,17 @@ backend's offscreen target and `Readback()`, and the same scenes and pixel
 comparison run against the same goldens. `ctest` pins lavapipe through
 `VK_LOADER_DRIVERS_SELECT`.
 
-## Results (Mesa 26.3.3, 160x120, 12 scenes, 2026-12-26)
+## Results (Mesa 26.3.3, 160x120, 20 scenes, 2026-12-26)
 
 | Device | Scenes | Notes |
 |---|---|---|
-| lavapipe (software Vulkan) | 12/12, 100.00% | raw hashes identical to the goldens |
-| RADV (Radeon 890M, hardware) | 8/12 | the 4 nearest-sampled textured scenes differ at texel boundaries |
+| lavapipe (software Vulkan) | 20/20, 100.00% | raw hashes identical to the goldens |
+| RADV (Radeon 890M, hardware) | 15/20 | the 5 nearest-sampled textured scenes differ at texel boundaries |
 
 The RADV failures (`checker_nearest`, `texture_modulate`, `texture_wrap`,
-`alpha_test`) produce the same raw hashes as the desktop GL and GLES backends
-on the same driver: a radeonsi-vs-llvmpipe nearest-sampling rounding difference,
-not a backend difference.
+`alpha_test`, `alpha_test_less`) produce the same raw hashes as the desktop GL
+and GLES backends on the same driver: a radeonsi-vs-llvmpipe nearest-sampling
+rounding difference, not a backend difference.
 
 ## Shared with the GLES backend
 
