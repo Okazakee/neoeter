@@ -87,6 +87,15 @@ if(UNIX)
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 180
             )
+            # Same scenes under the Khronos validation layer: any validation
+            # message fails the test (skipped when the layer is not installed).
+            add_test(NAME render_golden_validation
+                COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_validation.sh $<TARGET_FILE:test_render_golden>
+            )
+            set_tests_properties(render_golden_validation PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 300
+            )
         else()
             set_tests_properties(render_golden PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
