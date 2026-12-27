@@ -289,7 +289,10 @@ namespace eterbase
 			static_assert(sizeof(FrameData) == 1440, "FrameData must match the std140 block");
 			inline float ClampColorL(float v)
 			{
-				return std::min(std::max(v, 0.0f), 1.0f);
+				// NaN must not reach the fixed-function UBO (E07-RF2).
+				if (!(v > 0.0f)) return 0.0f;
+				if (v > 1.0f) return 1.0f;
+				return v;
 			}
 
 			inline void Normalize3L(float v[3])
