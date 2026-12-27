@@ -1434,7 +1434,7 @@ namespace eterbase
 						deviceFailed = true;
 						return false;
 					}
-					if (!CreateBuffer(kVboBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vbo, vboMemory, &vboMapped))
+					if (!CreateBuffer(kVboBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, vbo, vboMemory, &vboMapped))
 					{
 						deviceFailed = true;
 						return false;
@@ -2329,7 +2329,7 @@ namespace eterbase
 			if (call.indexData)
 			{
 				// Indexed draws: upload the indices into the vertex buffer tail and
-				// draw with 32-bit indices (the seam carries both widths).
+				// bind them as an index buffer (the seam carries both widths).
 				const uint32_t indexBytes = call.indexCount * (call.index32 ? 4u : 2u);
 				if (m_impl->vboUsed + indexBytes > kVboBytes)
 				{
@@ -2339,6 +2339,8 @@ namespace eterbase
 				const uint32_t indexOffset = m_impl->vboUsed;
 				std::memcpy(static_cast<uint8_t*>(m_impl->vboMapped) + indexOffset, call.indexData, indexBytes);
 				m_impl->vboUsed += AlignUp(indexBytes, 4);
+				vkCmdBindIndexBuffer(cmd, m_impl->vbo, indexOffset,
+									 call.index32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
 				vkCmdDrawIndexed(cmd, call.indexCount, 1, 0, 0, 0);
 			}
 			else
