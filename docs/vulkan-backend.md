@@ -23,9 +23,28 @@ time with `glslc` and embedded in the binary.
   changes. `test_vulkan_present` covers hidden presentation, resize and the
   validation layer.
 - **State**: one pipeline per (blend, depth, cull, topology, vertex layout);
-  the fixed-function stage (texture stage 0 combine, alpha test, fog) is
-  uniform-driven in the shader, so it does not multiply pipelines.
-- **Uniforms**: a dynamic uniform buffer (one 384-byte std140 block per draw).
+  the fixed-function stage (texture stage 0 combine, alpha test, fog, lighting)
+  is uniform-driven in the shader, so it does not multiply pipelines.
+- **Uniforms**: a dynamic uniform buffer (one 1440-byte std140 block per draw):
+  matrices, texture/alpha/fog state, the fixed-function lighting state (light
+  flags, global ambient, material ambient/diffuse/emissive/specular/power, 8
+  lights with eye-space position/direction, diffuse/ambient/specular,
+  attenuation and spot cutoff/exponent/enabled) and the inverse-transpose
+  normal matrix.
+- **Vertex input**: the shader pair declares four inputs, always described in
+  the pipeline: loc0 position (`vec3`), loc1 colour (`R8G8B8A8_UNORM`), loc2
+  texcoord (`vec2`), loc3 normal (`vec3`). Attributes the FVF does not carry
+  point at offset 0 and are ignored through the state flags. FVF PNT332
+  (stride 32: position at 0, normal at 12, texcoord at 24) draws supply the
+  loc3 normal.
+- **Lighting**: GL fixed-function lighting runs in the shader pair: emissive
+  plus material and global ambient terms, 8 directional/point/spot lights with
+  attenuation, spot cutoff and exponent, and Blinn-Phong specular, mirroring
+  the GL backend's `GL_LIGHT`/`glMaterial` state in eye space.
+- **Indexed draws**: indices are uploaded into the vertex buffer allocation
+  (created with `VERTEX_BUFFER | INDEX_BUFFER` usage) and bound with
+  `vkCmdBindIndexBuffer` (UINT16 or UINT32; the seam carries both widths),
+  then drawn with `vkCmdDrawIndexed`.
 - **Textures**: VkImage + VkImageView + cached VkSampler; descriptor sets are
   cached per (slot, generation, sampler).
 - **Lifetime**: resources released mid-frame are destroyed after the frame is
@@ -53,31 +72,44 @@ backend's offscreen target and `Readback()`, and the same scenes and pixel
 comparison run against the same goldens. `ctest` pins lavapipe through
 `VK_LOADER_DRIVERS_SELECT`.
 
-## Results (Mesa 26.3.3, 160x120, 20 scenes, 2026-12-26)
+## Results (Mesa 26.3.3, 160x120, 25 scenes, 2026-12-26)
+
+25 synthetic scenes: the original 12 plus `xyzrhw_quad`, `fog_exp`, `blend_add`,
+`cull_ccw`, `depth_greater`, `texture_clamp`, `alpha_test_less`,
+`texture_linear`, `texture_16bit`, `texture_dxt1`, `texture_mip`,
+`incremental_state`, `incremental_overdraw`.
 
 | Device | Scenes | Notes |
 |---|---|---|
-| lavapipe (software Vulkan) | 20/20, 100.00% | raw hashes identical to the goldens |
-| RADV (Radeon 890M, hardware) | 15/20 | the 5 nearest-sampled textured scenes differ at texel boundaries |
+| lavapipe (software Vulkan) | 25/25, 100.00% | max_delta 0 on 23 scenes; 1 on `ortho_triangle` and `texture_dxt1` |
+| RADV (Radeon 890M, hardware) | 18/25 | the 7 nearest-sampled textured scenes differ at texel boundaries |
 
 The RADV failures (`checker_nearest`, `texture_modulate`, `texture_wrap`,
-`alpha_test`, `alpha_test_less`) produce the same raw hashes as the desktop GL
-and GLES backends on the same driver: a radeonsi-vs-llvmpipe nearest-sampling
-rounding difference, not a backend difference.
+`alpha_test`, `alpha_test_less`, `texture_16bit`, `texture_dxt1`) are
+radeonsi-vs-llvmpipe texel-boundary rounding, not a backend difference: the
+first five produce the same raw hashes as the desktop GL and GLES backends on
+the same driver.
+
+### E06 client scenario suite (2026-12-27)
+
+The 9-scenario E06 testroom suite (1024x768, client frames compared with the GL
+goldens) passes 9/9: `model` (3748 distinct colours) and `animation` (10080
+distinct colours) match at 100.00% similarity with 0 pixels over tolerance and
+a 1-LSB residual (7539 px and 13872 px); the remaining residual is 1 LSB on
+`text` and AA-edge pixels on `ui_2d`/`ui_3d`/`input`. 0 VUID lines under the
+Khronos validation layer.
 
 ## Shared with the GLES backend
 
 - The `RenderState` snapshot and the D3D9 façade above the seam.
-- The fixed-function combine / alpha-test / fog logic (same functions in the
-  GLSL ES 3.00 and GLSL 450 shaders; only the language version and uniform
-  plumbing differ).
+- The fixed-function combine / alpha-test / fog / lighting logic (same
+  functions in the GLSL ES 3.00 and GLSL 450 shaders; only the language version
+  and uniform plumbing differ).
 - The golden test harness: same scenes, same goldens, same pixel comparison.
 
 ## Not implemented yet (documented gaps)
 
-- Fixed-function lighting, texture stages 1-7, texgen, border colour,
-  wireframe/point fill, depth-of-field, two-sided stencil, separate alpha blend.
+- Texture stages 1-7, texgen, border colour, wireframe/point fill,
+  depth-of-field, two-sided stencil, separate alpha blend.
 - Render-target switching (`BindRenderTarget`/`BindDepthStencil` are no-ops);
   depth textures are created but not sampled.
-- Indexed draws upload indices into the vertex buffer tail and draw with
-  32-bit indices (the seam carries both widths).
