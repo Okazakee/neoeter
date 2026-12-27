@@ -9,11 +9,11 @@
 // translated into a small GLSL ES 3.00 program plus fixed-function GLES state
 // (blend, depth, cull, viewport, clear).
 //
-// Scope of this first cut: the fixed-function subset the headless golden
-// scenes exercise (unlit vertex colour, texture stage 0 modulate/select,
-// alpha test, linear fog, depth, cull, viewport, clear). Lighting, multi-stage
-// combine, texgen and depth-of-field are not implemented yet; see
-// docs/gles-backend.md in the fork for the gap list.
+// Scope: the fixed-function subset the headless golden and E06 scenes
+// exercise (vertex colour, fixed-function lighting from lights/material,
+// texture stage 0 modulate/select, alpha test, linear fog, depth, cull,
+// viewport, clear). Multi-stage combine, texgen and depth-of-field are not
+// implemented yet; see docs/gles-backend.md in the fork for the gap list.
 
 #include <Neoeter/Platform/RenderBackend.h>
 
@@ -122,6 +122,25 @@ namespace eterbase
 				int m_uAlphaTest = -1;
 				int m_uAlphaFunc = -1;
 				int m_uAlphaRef = -1;
+				// Fixed-function lighting (mirrors the GL backend's GL_LIGHT/glMaterial state).
+				int m_uLighting = -1;
+				int m_uSpecularEnable = -1;
+				int m_uGlobalAmbient = -1;
+				int m_uMatAmbient = -1;
+				int m_uMatDiffuse = -1;
+				int m_uMatEmissive = -1;
+				int m_uMatSpecular = -1;
+				int m_uMatPower = -1;
+				int m_uLightPos = -1;
+				int m_uLightDir = -1;
+				int m_uLightDiffuse = -1;
+				int m_uLightAmbient = -1;
+				int m_uLightSpecular = -1;
+				int m_uLightAtten = -1;
+				int m_uLightParam = -1;
+				int m_uNormalMat0 = -1;
+				int m_uNormalMat1 = -1;
+				int m_uNormalMat2 = -1;
 		};
 
 	} // namespace gles

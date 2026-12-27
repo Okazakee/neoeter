@@ -19,6 +19,7 @@
 #include <GLES3/gl3.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -142,12 +143,103 @@ namespace eterbase
 				m[15] = 1.0f;
 			}
 
+			inline float ClampColorL(float v)
+			{
+				return std::min(std::max(v, 0.0f), 1.0f);
+			}
+
+			inline void Normalize3L(float v[3])
+			{
+				const float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+				if (len > 1e-20f)
+				{
+					v[0] /= len;
+					v[1] /= len;
+					v[2] /= len;
+				}
+				else
+				{
+					v[0] = 0.0f;
+					v[1] = 0.0f;
+					v[2] = 1.0f;
+				}
+			}
+
+			// Column-vector convention (m[col * 4 + row]); translation is column 3.
+			inline void TransformByView(const float m[16], const float v[3], float w, float out[3])
+			{
+				out[0] = m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12] * w;
+				out[1] = m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13] * w;
+				out[2] = m[2] * v[0] + m[6] * v[1] + m[10] * v[2] + m[14] * w;
+			}
+
+			// GL transforms a normal by the inverse transpose of the current
+			// modelview. The view matrix is orthonormal, so M3^-T == M3.
+			inline void TransformNormalByView(const float m[16], const float n[3], float out[3])
+			{
+				out[0] = m[0] * n[0] + m[4] * n[1] + m[8] * n[2];
+				out[1] = m[1] * n[0] + m[5] * n[1] + m[9] * n[2];
+				out[2] = m[2] * n[0] + m[6] * n[1] + m[10] * n[2];
+			}
+
+			// Inverse transpose of the upper-left 3x3 of (view * world), stored as
+			// the three columns of the normal matrix.
+			inline void ComputeNormalMatrix(const float view[16], const float world[16], float n0[4], float n1[4],
+			                                float n2[4])
+			{
+				float m[9];
+				for (int col = 0; col < 3; ++col)
+				{
+					for (int row = 0; row < 3; ++row)
+					{
+						m[col * 3 + row] = view[0 * 4 + row] * world[col * 4 + 0] + view[1 * 4 + row] * world[col * 4 + 1] +
+						                   view[2 * 4 + row] * world[col * 4 + 2];
+					}
+				}
+				const float a = m[0], b = m[1], c = m[2]; // column 0
+				const float d = m[3], e = m[4], f = m[5]; // column 1
+				const float g = m[6], h = m[7], i = m[8]; // column 2
+				const float det = a * (e * i - f * h) - d * (b * i - c * h) + g * (b * f - c * e);
+				float inv[9]; // inverse of m, same column-major layout
+				if (std::fabs(det) > 1e-20f)
+				{
+					const float k = 1.0f / det;
+					inv[0] = (e * i - f * h) * k;
+					inv[1] = (c * h - b * i) * k;
+					inv[2] = (b * f - c * e) * k;
+					inv[3] = (f * g - d * i) * k;
+					inv[4] = (a * i - c * g) * k;
+					inv[5] = (c * d - a * f) * k;
+					inv[6] = (d * h - e * g) * k;
+					inv[7] = (b * g - a * h) * k;
+					inv[8] = (a * e - b * d) * k;
+				}
+				else
+				{
+					inv[0] = inv[4] = inv[8] = 1.0f;
+					inv[1] = inv[2] = inv[3] = inv[5] = inv[6] = inv[7] = 0.0f;
+				}
+				// N = transpose(inv): N[row][col] = inv[col][row]; store N column-wise.
+				float cols[9];
+				for (int row = 0; row < 3; ++row)
+				{
+					for (int col = 0; col < 3; ++col)
+					{
+						cols[col * 3 + row] = inv[row * 3 + col];
+					}
+				}
+				n0[0] = cols[0]; n0[1] = cols[1]; n0[2] = cols[2]; n0[3] = 0.0f;
+				n1[0] = cols[3]; n1[1] = cols[4]; n1[2] = cols[5]; n1[3] = 0.0f;
+				n2[0] = cols[6]; n2[1] = cols[7]; n2[2] = cols[8]; n2[3] = 0.0f;
+			}
+
 			const char* kVertexShader = R"GLSL(#version 300 es
 precision highp float;
 
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec4 aColor;
 layout(location = 2) in vec2 aTexCoord;
+layout(location = 3) in vec3 aNormal;
 
 uniform mat4 uProj;
 uniform mat4 uView;
@@ -157,9 +249,78 @@ uniform vec4 uPrimaryColor;
 uniform bool uHasColor;
 uniform bool uHasTexCoord;
 
+// Fixed-function lighting, mirroring the GL backend's GL_LIGHT/glMaterial
+// state; light positions and directions arrive in eye space.
+uniform bool uLighting;
+uniform bool uSpecularEnable;
+uniform vec4 uGlobalAmbient;
+uniform vec4 uMatAmbient;
+uniform vec4 uMatDiffuse;
+uniform vec4 uMatEmissive;
+uniform vec4 uMatSpecular;
+uniform vec4 uMatPower;
+uniform vec4 uLightPos[8];
+uniform vec4 uLightDir[8];
+uniform vec4 uLightDiffuse[8];
+uniform vec4 uLightAmbient[8];
+uniform vec4 uLightSpecular[8];
+uniform vec4 uLightAtten[8];
+uniform vec4 uLightParam[8];
+uniform vec4 uNormalMat0;
+uniform vec4 uNormalMat1;
+uniform vec4 uNormalMat2;
+
 out vec4 vColor;
 out vec2 vTexCoord;
 out float vFogCoord;
+
+vec4 FixedFunctionLighting(vec3 eyePos, vec3 objectNormal)
+{
+	mat3 normalMat = mat3(uNormalMat0.xyz, uNormalMat1.xyz, uNormalMat2.xyz);
+	vec3 n = normalize(normalMat * objectNormal);
+	vec3 color = uMatEmissive.rgb + uMatAmbient.rgb * uGlobalAmbient.rgb;
+	for (int i = 0; i < 8; ++i)
+	{
+		vec4 param = uLightParam[i];
+		if (param.z < 0.5)
+			continue;
+		vec4 pos = uLightPos[i];
+		vec3 toLight;
+		float att = 1.0;
+		if (pos.w < 0.5)
+		{
+			toLight = pos.xyz; // eye-space direction toward the light, already normalized
+		}
+		else
+		{
+			vec3 d = pos.xyz - eyePos;
+			float dist = length(d);
+			toLight = d / max(dist, 1e-20);
+			vec4 a = uLightAtten[i];
+			att = 1.0 / (a.x + a.y * dist + a.z * dist * dist);
+		}
+		float spot = 1.0;
+		vec4 dir = uLightDir[i];
+		if (dir.w > 0.5)
+		{
+			float c = dot(-toLight, dir.xyz);
+			spot = (c >= param.x) ? pow(max(c, 0.0), param.y) : 0.0;
+		}
+		float f = att * spot;
+		float ndl = max(dot(n, toLight), 0.0);
+		color += f * (uMatAmbient.rgb * uLightAmbient[i].rgb +
+					  uMatDiffuse.rgb * uLightDiffuse[i].rgb * ndl);
+		if (uSpecularEnable)
+		{
+			vec3 h = normalize(toLight + vec3(0.0, 0.0, 1.0));
+			float exponent = uMatPower.x;
+			float ndh = max(dot(n, h), 0.0);
+			float spec = (exponent <= 0.0) ? 1.0 : pow(ndh, exponent);
+			color += f * uMatSpecular.rgb * uLightSpecular[i].rgb * spec;
+		}
+	}
+	return vec4(clamp(color, 0.0, 1.0), uMatDiffuse.a);
+}
 
 void main()
 {
@@ -168,6 +329,9 @@ void main()
 
 	// D3DCOLOR is stored BGRA; the attribute arrives as (B, G, R, A).
 	vColor = uHasColor ? vec4(aColor.b, aColor.g, aColor.r, aColor.a) : uPrimaryColor;
+	if (uLighting)
+		vColor = FixedFunctionLighting(viewPos.xyz, aNormal);
+
 	vTexCoord = uHasTexCoord ? (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy : vec2(0.0);
 
 	// GL fixed-function fog uses the eye-space depth as the fog coordinate.
@@ -431,6 +595,24 @@ void main()
 			m_uAlphaTest = glGetUniformLocation(program, "uAlphaTest");
 			m_uAlphaFunc = glGetUniformLocation(program, "uAlphaFunc");
 			m_uAlphaRef = glGetUniformLocation(program, "uAlphaRef");
+			m_uLighting = glGetUniformLocation(program, "uLighting");
+			m_uSpecularEnable = glGetUniformLocation(program, "uSpecularEnable");
+			m_uGlobalAmbient = glGetUniformLocation(program, "uGlobalAmbient");
+			m_uMatAmbient = glGetUniformLocation(program, "uMatAmbient");
+			m_uMatDiffuse = glGetUniformLocation(program, "uMatDiffuse");
+			m_uMatEmissive = glGetUniformLocation(program, "uMatEmissive");
+			m_uMatSpecular = glGetUniformLocation(program, "uMatSpecular");
+			m_uMatPower = glGetUniformLocation(program, "uMatPower");
+			m_uLightPos = glGetUniformLocation(program, "uLightPos[0]");
+			m_uLightDir = glGetUniformLocation(program, "uLightDir[0]");
+			m_uLightDiffuse = glGetUniformLocation(program, "uLightDiffuse[0]");
+			m_uLightAmbient = glGetUniformLocation(program, "uLightAmbient[0]");
+			m_uLightSpecular = glGetUniformLocation(program, "uLightSpecular[0]");
+			m_uLightAtten = glGetUniformLocation(program, "uLightAtten[0]");
+			m_uLightParam = glGetUniformLocation(program, "uLightParam[0]");
+			m_uNormalMat0 = glGetUniformLocation(program, "uNormalMat0");
+			m_uNormalMat1 = glGetUniformLocation(program, "uNormalMat1");
+			m_uNormalMat2 = glGetUniformLocation(program, "uNormalMat2");
 
 			glGenVertexArrays(1, &m_vao);
 			glGenBuffers(1, &m_vbo);
@@ -930,6 +1112,119 @@ void main()
 				IdentityMatrix(texMatrix);
 			glUniformMatrix4fv(m_uTexMatrix, 1, GL_FALSE, texMatrix);
 
+			// Fixed-function lighting, mirroring GLRenderBackend::ApplyFixedFunctionLighting:
+			// enabled only when lighting is on, the draw carries normals and the position is
+			// not pre-transformed; colours are clamped; light positions and directions are
+			// converted by the view matrix (eye space), as GL does with the modelview active
+			// when glLightfv runs.
+			const bool lightingOn = state.lighting != 0 && (state.fvf & D3DFVF_NORMAL) != 0 &&
+										posType != D3DFVF_XYZRHW && !Platform_IsLightingDisabled();
+			glUniform1i(m_uLighting, lightingOn ? 1 : 0);
+			glUniform1i(m_uSpecularEnable, state.specularEnable ? 1 : 0);
+			const float globalAmbient[4] = {
+				((state.ambient >> 16) & 0xFF) / 255.0f,
+				((state.ambient >> 8) & 0xFF) / 255.0f,
+				(state.ambient & 0xFF) / 255.0f,
+				((state.ambient >> 24) & 0xFF) / 255.0f};
+			glUniform4fv(m_uGlobalAmbient, 1, globalAmbient);
+			const float matAmbient[4] = {ClampColorL(state.material.ambient[0]), ClampColorL(state.material.ambient[1]),
+										   ClampColorL(state.material.ambient[2]), ClampColorL(state.material.ambient[3])};
+			const float matDiffuse[4] = {ClampColorL(state.material.diffuse[0]), ClampColorL(state.material.diffuse[1]),
+										   ClampColorL(state.material.diffuse[2]), ClampColorL(state.material.diffuse[3])};
+			const float matEmissive[4] = {ClampColorL(state.material.emissive[0]), ClampColorL(state.material.emissive[1]),
+											ClampColorL(state.material.emissive[2]), ClampColorL(state.material.emissive[3])};
+			const float matSpecular[4] = {
+				state.specularEnable ? ClampColorL(state.material.specular[0]) : 0.0f,
+				state.specularEnable ? ClampColorL(state.material.specular[1]) : 0.0f,
+				state.specularEnable ? ClampColorL(state.material.specular[2]) : 0.0f,
+				state.specularEnable ? ClampColorL(state.material.specular[3]) : 0.0f};
+			const float matPower[4] = {std::min(std::max(state.material.power, 0.0f), 128.0f), 0.0f, 0.0f, 0.0f};
+			glUniform4fv(m_uMatAmbient, 1, matAmbient);
+			glUniform4fv(m_uMatDiffuse, 1, matDiffuse);
+			glUniform4fv(m_uMatEmissive, 1, matEmissive);
+			glUniform4fv(m_uMatSpecular, 1, matSpecular);
+			glUniform4fv(m_uMatPower, 1, matPower);
+
+			float lightPos[kRenderMaxLights][4] = {};
+			float lightDir[kRenderMaxLights][4] = {};
+			float lightDiffuse[kRenderMaxLights][4] = {};
+			float lightAmbient[kRenderMaxLights][4] = {};
+			float lightSpecular[kRenderMaxLights][4] = {};
+			float lightAtten[kRenderMaxLights][4] = {};
+			float lightParam[kRenderMaxLights][4] = {};
+			for (uint32_t li = 0; li < kRenderMaxLights; ++li)
+			{
+				const RenderLight& L = state.lights[li];
+				if (!L.enabled || L.type == 0) continue;
+				lightParam[li][2] = 1.0f;
+				lightAmbient[li][0] = ClampColorL(L.ambient[0]);
+				lightAmbient[li][1] = ClampColorL(L.ambient[1]);
+				lightAmbient[li][2] = ClampColorL(L.ambient[2]);
+				lightDiffuse[li][0] = ClampColorL(L.diffuse[0]);
+				lightDiffuse[li][1] = ClampColorL(L.diffuse[1]);
+				lightDiffuse[li][2] = ClampColorL(L.diffuse[2]);
+				lightSpecular[li][0] = ClampColorL(L.specular[0]);
+				lightSpecular[li][1] = ClampColorL(L.specular[1]);
+				lightSpecular[li][2] = ClampColorL(L.specular[2]);
+				if (L.type == D3DLIGHT_DIRECTIONAL)
+				{
+					// GL uploads -direction with w = 0; Mesa transforms it by the active
+					// modelview (the view matrix) and normalizes.
+					const float in[3] = {-L.direction[0], -L.direction[1], -L.direction[2]};
+					float eye[3];
+					TransformByView(state.view, in, 0.0f, eye);
+					Normalize3L(eye);
+					lightPos[li][0] = eye[0];
+					lightPos[li][1] = eye[1];
+					lightPos[li][2] = eye[2];
+					lightPos[li][3] = 0.0f;
+					lightAtten[li][0] = 1.0f;
+					continue;
+				}
+				float eyePos[3];
+				TransformByView(state.view, L.position, 1.0f, eyePos);
+				lightPos[li][0] = eyePos[0];
+				lightPos[li][1] = eyePos[1];
+				lightPos[li][2] = eyePos[2];
+				lightPos[li][3] = 1.0f;
+				float ca = L.attenuation[0];
+				const float la = L.attenuation[1];
+				const float qa = L.attenuation[2];
+				if (ca == 0.0f && la == 0.0f && qa == 0.0f) ca = 1.0f;
+				lightAtten[li][0] = ca;
+				lightAtten[li][1] = la;
+				lightAtten[li][2] = qa;
+				if (L.type == D3DLIGHT_SPOT)
+				{
+					// GL_SPOT_DIRECTION goes through the normal matrix, the inverse transpose
+					// of the current modelview (orthonormal view -> the view matrix itself).
+					float eyeDir[3];
+					TransformNormalByView(state.view, L.direction, eyeDir);
+					Normalize3L(eyeDir);
+					lightDir[li][0] = eyeDir[0];
+					lightDir[li][1] = eyeDir[1];
+					lightDir[li][2] = eyeDir[2];
+					lightDir[li][3] = 1.0f;
+					float cutoff = L.phi * 57.2957795f * 0.5f;
+					if (cutoff < 0.5f) cutoff = 0.5f;
+					if (cutoff > 90.0f) cutoff = 90.0f;
+					lightParam[li][0] = std::cos(cutoff * 3.14159265358979323846f / 180.0f);
+					lightParam[li][1] = L.falloff;
+				}
+			}
+			glUniform4fv(m_uLightPos, kRenderMaxLights, &lightPos[0][0]);
+			glUniform4fv(m_uLightDir, kRenderMaxLights, &lightDir[0][0]);
+			glUniform4fv(m_uLightDiffuse, kRenderMaxLights, &lightDiffuse[0][0]);
+			glUniform4fv(m_uLightAmbient, kRenderMaxLights, &lightAmbient[0][0]);
+			glUniform4fv(m_uLightSpecular, kRenderMaxLights, &lightSpecular[0][0]);
+			glUniform4fv(m_uLightAtten, kRenderMaxLights, &lightAtten[0][0]);
+			glUniform4fv(m_uLightParam, kRenderMaxLights, &lightParam[0][0]);
+			float nm0[4], nm1[4], nm2[4];
+			ComputeNormalMatrix(state.view, state.world, nm0, nm1, nm2);
+			glUniform4fv(m_uNormalMat0, 1, nm0);
+			glUniform4fv(m_uNormalMat1, 1, nm1);
+			glUniform4fv(m_uNormalMat2, 1, nm2);
+
 			(void)kAppliedStages;
 		}
 
@@ -980,7 +1275,20 @@ void main()
 			glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, (GLsizei)stride, (const void*)offset);
 			offset += (posType == D3DFVF_XYZRHW) ? 16 : 12;
 
-			if (fvf & D3DFVF_NORMAL) offset += 12;
+			size_t normalOffset = 0;
+			const bool hasNormal = (fvf & D3DFVF_NORMAL) != 0;
+			if (hasNormal)
+			{
+				normalOffset = offset;
+				offset += 12;
+				glEnableVertexAttribArray(3);
+				glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, (GLsizei)stride, (const void*)normalOffset);
+			}
+			else
+			{
+				glDisableVertexAttribArray(3);
+				glVertexAttrib3f(3, 0.0f, 0.0f, 1.0f);
+			}
 			if (fvf & D3DFVF_PSIZE) offset += 4;
 
 			const bool hasColor = (fvf & D3DFVF_DIFFUSE) != 0;

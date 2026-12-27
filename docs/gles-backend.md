@@ -15,7 +15,10 @@ GLES has no fixed-function pipeline, so the fixed-function stage is emulated
 with one shader program:
 
 - vertex: `uProj * uView * uWorld * position`, D3DCOLOR BGRA swizzle, texture
-  matrix, eye-space depth for fog;
+  matrix, eye-space depth for fog, fixed-function lighting (global ambient,
+  material, 8 lights: directional/point/spot with attenuation, cutoff and
+  specular, via the inverse-transpose modelview normal matrix) mirroring the
+  GL backend's `GL_LIGHT`/`glMaterial` state;
 - fragment: texture stage 0 combine (`SELECTARG1`, `SELECTARG2`, `MODULATE`,
   `MODULATE2X`, `ADD`, `ADDSIGNED`, `SUBTRACT`), alpha test, linear/exp/exp2
   fog, `D3DTA_TEXTURE/DIFFUSE/CURRENT/TFACTOR` sources.
@@ -61,7 +64,8 @@ difference. The golden baseline is pinned to llvmpipe by design (see
 
 Supported (exercised by the golden scenes):
 
-- unlit vertex colour, texture stage 0 with the combine ops above;
+- vertex colour, fixed-function lighting (`D3DRS_LIGHTING`, lights, material,
+  normal attribute), texture stage 0 with the combine ops above;
 - point/linear filtering, wrap/clamp, mip levels;
 - alpha test, alpha blend, depth test/write, cull, viewport, clear;
 - linear/exp/exp2 fog on perspective projections;
@@ -71,7 +75,6 @@ Supported (exercised by the golden scenes):
 
 Not implemented yet (documented gaps):
 
-- fixed-function lighting (`D3DRS_LIGHTING`, lights, material);
 - texture stages 1-7 and the stage-1 specular-add path;
 - texture coordinate generation (camera-space position/normal/reflection/sphere);
 - `D3DTADDRESS_BORDER` border colour (falls back to `CLAMP_TO_EDGE`; ES 3.0 has
