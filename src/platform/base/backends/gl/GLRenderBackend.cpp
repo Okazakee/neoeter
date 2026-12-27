@@ -208,7 +208,10 @@ namespace eterbase
 
 			GLfloat ClampColor(float value)
 			{
-				if (value < 0.0f) return 0.0f;
+				// NaN must never reach glLightfv/glMaterialfv: a NaN component
+				// in a light colour poisons the fixed-function vertex colour
+				// (0 * NaN) and the G channel of the 3C actor saturated.
+				if (!(value > 0.0f)) return 0.0f;
 				if (value > 1.0f) return 1.0f;
 				return value;
 			}
