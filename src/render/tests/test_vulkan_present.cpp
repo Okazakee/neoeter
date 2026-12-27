@@ -244,8 +244,9 @@ int main(int argc, char** argv)
 		}
 		backend.Present();
 		const uint32_t corner = pixels[0];
-		// Sample inside the blue band of DrawScene (the bottom third).
-		const uint32_t sample = pixels[static_cast<size_t>(height * 72 / 100) * width + width / 2];
+		// Sample inside the blue band of DrawScene (the bottom third, screen
+		// y=72%). Readback rows are bottom-up, so that is buffer row 28%.
+		const uint32_t sample = pixels[static_cast<size_t>(height * 28 / 100) * width + width / 2];
 		if (((corner >> 16) & 0xFF) != 0x10 || ((sample >> 16) & 0xFF) != 60)
 		{
 			std::printf("[FAIL] resize pixels: sample=0x%08x corner=0x%08x\n", sample, corner);
@@ -274,7 +275,8 @@ int main(int argc, char** argv)
 		}
 		backend.Present();
 
-		const uint32_t centre = pixels[static_cast<size_t>(height * 27 / 100) * width + width * 27 / 100];
+		// Readback rows are bottom-up: screen (27%, 27%) is buffer row 73%.
+		const uint32_t centre = pixels[static_cast<size_t>(height * 73 / 100) * width + width * 27 / 100];
 		const uint32_t corner = pixels[0];
 		const uint32_t centreRed = (centre >> 16) & 0xFF;
 		const uint32_t cornerRed = (corner >> 16) & 0xFF;

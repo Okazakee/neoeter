@@ -32,7 +32,10 @@ time with `glslc` and embedded in the binary.
   submitted (the command buffer is recorded until `Readback()`).
 - **Orientation**: the framebuffer is rendered bottom-up (GL window
   orientation) so the rasterizer's top-left fill rule matches the desktop GL
-  golden; `Readback()` flips rows to top-down.
+  golden; `Readback()` returns the raw bottom-up rows, the same contract as
+  the GL (`glReadPixels`) and GLES backends. Callers flip rows when they need
+  top-down images (`OffscreenVK::Capture` for the PNG writer, the client's
+  `WriteFrameToFile`).
 
 ## Build and test
 

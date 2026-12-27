@@ -2308,7 +2308,8 @@ namespace eterbase
 
 			// Positive-height viewport: the framebuffer is rendered bottom-up (GL
 			// window orientation) so the rasterizer's top-left fill rule matches
-			// the desktop GL golden; Readback() flips the rows to top-down.
+			// the desktop GL golden; Readback() returns the raw bottom-up rows,
+			// the same contract as the GL (glReadPixels) and GLES backends.
 			VkViewport viewport{};
 			viewport.x = (float)m_impl->vpX;
 			viewport.y = (float)m_impl->vpY;
@@ -2400,10 +2401,12 @@ namespace eterbase
 
 			const uint8_t* pixels = static_cast<const uint8_t*>(m_impl->stagingMapped);
 			const bool bgra = m_impl->curBgra;
-			// The framebuffer is bottom-up (GL orientation); flip rows to top-down.
+			// Raw bottom-up rows, like glReadPixels (GL) and the GLES backend:
+			// row 0 is the bottom of the frame. Callers that want top-down rows
+			// (PNG writers, the client's WriteFrameToFile) flip them.
 			for (uint32_t row = 0; row < height; ++row)
 			{
-				const uint8_t* src = pixels + (size_t)(height - 1 - row) * width * 4;
+				const uint8_t* src = pixels + (size_t)row * width * 4;
 				uint32_t* dst = outArgb + (size_t)row * width;
 				for (uint32_t col = 0; col < width; ++col)
 				{

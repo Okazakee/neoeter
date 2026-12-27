@@ -258,6 +258,9 @@ class IRenderBackend
 		virtual void Draw(const DrawCall& call) = 0;
 
 		// The only readback entry point: screenshots and conformance.
+		// Row order contract (all backends): raw bottom-up rows, starting at
+		// the bottom-left of the frame, like glReadPixels. Callers that need
+		// top-down images flip the rows themselves.
 		virtual bool Readback(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
 							  uint32_t* outArgb) = 0;
 };

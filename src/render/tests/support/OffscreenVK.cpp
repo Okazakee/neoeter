@@ -64,18 +64,24 @@ namespace render
 			return false;
 		}
 
-		// Readback returns rows top-down (Vulkan framebuffer order), which is
-		// what the PNG writer expects.
+		// Readback returns raw bottom-up rows (GL convention, like glReadPixels);
+		// the PNG writer expects top-down, so flip the rows.
 		image->width = m_width;
 		image->height = m_height;
 		image->rgba.resize(argb.size() * 4);
-		for (std::size_t i = 0; i < argb.size(); ++i)
+		const std::size_t rowBytes = static_cast<std::size_t>(m_width) * 4;
+		for (int y = 0; y < m_height; ++y)
 		{
-			const uint32_t pixel = argb[i];
-			image->rgba[i * 4 + 0] = static_cast<uint8_t>((pixel >> 16) & 0xFF);
-			image->rgba[i * 4 + 1] = static_cast<uint8_t>((pixel >> 8) & 0xFF);
-			image->rgba[i * 4 + 2] = static_cast<uint8_t>(pixel & 0xFF);
-			image->rgba[i * 4 + 3] = static_cast<uint8_t>((pixel >> 24) & 0xFF);
+			const uint32_t* source = argb.data() + static_cast<std::size_t>(m_height - 1 - y) * m_width;
+			uint8_t* dest = image->rgba.data() + static_cast<std::size_t>(y) * rowBytes;
+			for (int x = 0; x < m_width; ++x)
+			{
+				const uint32_t pixel = source[x];
+				dest[x * 4 + 0] = static_cast<uint8_t>((pixel >> 16) & 0xFF);
+				dest[x * 4 + 1] = static_cast<uint8_t>((pixel >> 8) & 0xFF);
+				dest[x * 4 + 2] = static_cast<uint8_t>(pixel & 0xFF);
+				dest[x * 4 + 3] = static_cast<uint8_t>((pixel >> 24) & 0xFF);
+			}
 		}
 		return image->Valid();
 	}
