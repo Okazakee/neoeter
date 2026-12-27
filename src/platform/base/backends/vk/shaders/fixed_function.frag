@@ -20,6 +20,23 @@ layout(set = 0, binding = 0, std140) uniform Frame
 	vec4 uAlpha;     // x alphaFunc, y alphaRef
 	vec4 uColorOp;   // x colorOp, y colorArg1, z colorArg2, w alphaOp
 	vec4 uAlphaOp;   // x alphaArg1, y alphaArg2
+	vec4 uLightFlags;    // x lighting enabled, y specular enabled
+	vec4 uGlobalAmbient; // rgb
+	vec4 uMatAmbient;    // rgb
+	vec4 uMatDiffuse;    // rgb, a
+	vec4 uMatEmissive;   // rgb
+	vec4 uMatSpecular;   // rgb
+	vec4 uMatPower;      // x shininess
+	vec4 uLightPos[8];   // xyz eye-space (w 1 positional, 0 directional); directional xyz normalized
+	vec4 uLightDir[8];   // xyz eye-space spot direction, w 1 spot
+	vec4 uLightDiffuse[8];
+	vec4 uLightAmbient[8];
+	vec4 uLightSpecular[8];
+	vec4 uLightAtten[8]; // x constant, y linear, z quadratic
+	vec4 uLightParam[8]; // x spot cutoff cosine, y spot exponent, z enabled
+	vec4 uNormalMat0;    // inverse-transpose modelview, columns
+	vec4 uNormalMat1;
+	vec4 uNormalMat2;
 } frame;
 
 layout(set = 0, binding = 1) uniform sampler2D uTexture;

@@ -17,6 +17,7 @@
 #include "vk_shaders_generated.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -265,8 +266,117 @@ namespace eterbase
 					float alpha[4];     // x alphaFunc, y alphaRef
 					float colorOp[4];   // x colorOp, y colorArg1, z colorArg2, w alphaOp
 					float alphaOp[4];   // x alphaArg1, y alphaArg2
+					// Fixed-function lighting, mirroring the GL backend's GL_LIGHT/glMaterial
+					// state; light positions and directions are converted to eye space on CPU.
+					float lightFlags[4];    // x lighting enabled, y specular enabled
+					float globalAmbient[4]; // rgb
+					float matAmbient[4];    // rgb
+					float matDiffuse[4];    // rgb, a
+					float matEmissive[4];   // rgb
+					float matSpecular[4];   // rgb
+					float matPower[4];      // x shininess
+					float lightPos[kRenderMaxLights][4];   // xyz eye space (w 1 positional, 0 directional)
+					float lightDir[kRenderMaxLights][4];   // xyz eye-space spot direction, w 1 spot
+					float lightDiffuse[kRenderMaxLights][4];
+					float lightAmbient[kRenderMaxLights][4];
+					float lightSpecular[kRenderMaxLights][4];
+					float lightAtten[kRenderMaxLights][4]; // x constant, y linear, z quadratic
+					float lightParam[kRenderMaxLights][4]; // x spot cutoff cosine, y spot exponent, z enabled
+					float normalMat0[4];    // inverse-transpose modelview, columns
+					float normalMat1[4];
+					float normalMat2[4];
 			};
-			static_assert(sizeof(FrameData) == 384, "FrameData must match the std140 block");
+			static_assert(sizeof(FrameData) == 1440, "FrameData must match the std140 block");
+			inline float ClampColorL(float v)
+			{
+				return std::min(std::max(v, 0.0f), 1.0f);
+			}
+
+			inline void Normalize3L(float v[3])
+			{
+				const float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+				if (len > 1e-20f)
+				{
+					v[0] /= len;
+					v[1] /= len;
+					v[2] /= len;
+				}
+				else
+				{
+					v[0] = 0.0f;
+					v[1] = 0.0f;
+					v[2] = 1.0f;
+				}
+			}
+
+			// Column-vector convention (m[col * 4 + row]); translation is column 3.
+			inline void TransformByView(const float m[16], const float v[3], float w, float out[3])
+			{
+				out[0] = m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12] * w;
+				out[1] = m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13] * w;
+				out[2] = m[2] * v[0] + m[6] * v[1] + m[10] * v[2] + m[14] * w;
+			}
+
+			// GL transforms a normal by the inverse transpose of the current
+			// modelview. The view matrix is orthonormal, so M3^-T == M3.
+			inline void TransformNormalByView(const float m[16], const float n[3], float out[3])
+			{
+				out[0] = m[0] * n[0] + m[4] * n[1] + m[8] * n[2];
+				out[1] = m[1] * n[0] + m[5] * n[1] + m[9] * n[2];
+				out[2] = m[2] * n[0] + m[6] * n[1] + m[10] * n[2];
+			}
+
+			// Inverse transpose of the upper-left 3x3 of (view * world), stored as
+			// the three columns of the normal matrix.
+			inline void ComputeNormalMatrix(const float view[16], const float world[16], float n0[4], float n1[4],
+			                        float n2[4])
+			{
+				float m[9];
+				for (int col = 0; col < 3; ++col)
+				{
+					for (int row = 0; row < 3; ++row)
+					{
+						m[col * 3 + row] = view[0 * 4 + row] * world[col * 4 + 0] + view[1 * 4 + row] * world[col * 4 + 1] +
+						                   view[2 * 4 + row] * world[col * 4 + 2];
+					}
+				}
+				const float a = m[0], b = m[1], c = m[2]; // column 0
+				const float d = m[3], e = m[4], f = m[5]; // column 1
+				const float g = m[6], h = m[7], i = m[8]; // column 2
+				const float det = a * (e * i - f * h) - d * (b * i - c * h) + g * (b * f - c * e);
+				float inv[9]; // inverse of m, same column-major layout
+				if (std::fabs(det) > 1e-20f)
+				{
+					const float k = 1.0f / det;
+					inv[0] = (e * i - f * h) * k;
+					inv[1] = (c * h - b * i) * k;
+					inv[2] = (b * f - c * e) * k;
+					inv[3] = (f * g - d * i) * k;
+					inv[4] = (a * i - c * g) * k;
+					inv[5] = (c * d - a * f) * k;
+					inv[6] = (d * h - e * g) * k;
+					inv[7] = (b * g - a * h) * k;
+					inv[8] = (a * e - b * d) * k;
+				}
+				else
+				{
+					inv[0] = inv[4] = inv[8] = 1.0f;
+					inv[1] = inv[2] = inv[3] = inv[5] = inv[6] = inv[7] = 0.0f;
+				}
+				// N = transpose(inv): N[row][col] = inv[col][row]; store N column-wise.
+				float cols[9];
+				for (int row = 0; row < 3; ++row)
+				{
+					for (int col = 0; col < 3; ++col)
+					{
+						cols[col * 3 + row] = inv[row * 3 + col];
+					}
+				}
+				n0[0] = cols[0]; n0[1] = cols[1]; n0[2] = cols[2]; n0[3] = 0.0f;
+				n1[0] = cols[3]; n1[1] = cols[4]; n1[2] = cols[5]; n1[3] = 0.0f;
+				n2[0] = cols[6]; n2[1] = cols[7]; n2[2] = cols[8]; n2[3] = 0.0f;
+			}
+
 
 			inline VkBlendFactor ToVkBlend(DWORD d3dBlend)
 			{
@@ -359,15 +469,16 @@ namespace eterbase
 					uint32_t topology;
 					uint32_t hasColor;
 					uint32_t hasTexCoord;
+					uint32_t hasNormal;
 					uint32_t posRHW;
 					uint32_t targetFormat; // 0 = offscreen colour format, 1 = swapchain format
 
 					bool operator<(const PipelineKey& o) const
 					{
 						return std::tie(blendEnable, srcBlend, dstBlend, depthEnable, depthWrite, depthFunc,
-										cullMode, topology, hasColor, hasTexCoord, posRHW, targetFormat) <
+										cullMode, topology, hasColor, hasTexCoord, hasNormal, posRHW, targetFormat) <
 							   std::tie(o.blendEnable, o.srcBlend, o.dstBlend, o.depthEnable, o.depthWrite,
-										o.depthFunc, o.cullMode, o.topology, o.hasColor, o.hasTexCoord, o.posRHW,
+										o.depthFunc, o.cullMode, o.topology, o.hasColor, o.hasTexCoord, o.hasNormal, o.posRHW,
 										o.targetFormat);
 					}
 			};
@@ -1091,7 +1202,7 @@ namespace eterbase
 				}
 
 				VkPipeline GetPipeline(const PipelineKey& key, uint32_t stride, uint32_t colorOffset,
-									   uint32_t texOffset)
+									   uint32_t texOffset, uint32_t normalOffset)
 				{
 					auto it = pipelines.find(key);
 					if (it != pipelines.end()) return it->second;
@@ -1111,29 +1222,33 @@ namespace eterbase
 					binding.stride = stride;
 					binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-					VkVertexInputAttributeDescription attributes[3]{};
+					// All four locations declared by the vertex shader are always described:
+					// Vulkan validation requires every input location in the shader module to
+					// exist in the pipeline vertex input (VUID-VkGraphicsPipelineCreateInfo-
+					// Input-07904). Attributes the FVF does not carry fall back to offset 0 and
+					// the shader ignores them through the state flags.
+					VkVertexInputAttributeDescription attributes[4]{};
 					uint32_t attributeCount = 0;
 					attributes[attributeCount].location = 0;
 					attributes[attributeCount].binding = 0;
 					attributes[attributeCount].format = VK_FORMAT_R32G32B32_SFLOAT;
 					attributes[attributeCount].offset = 0;
 					++attributeCount;
-					if (key.hasColor)
-					{
-						attributes[attributeCount].location = 1;
-						attributes[attributeCount].binding = 0;
-						attributes[attributeCount].format = VK_FORMAT_R8G8B8A8_UNORM;
-						attributes[attributeCount].offset = colorOffset;
-						++attributeCount;
-					}
-					if (key.hasTexCoord)
-					{
-						attributes[attributeCount].location = 2;
-						attributes[attributeCount].binding = 0;
-						attributes[attributeCount].format = VK_FORMAT_R32G32_SFLOAT;
-						attributes[attributeCount].offset = texOffset;
-						++attributeCount;
-					}
+					attributes[attributeCount].location = 1;
+					attributes[attributeCount].binding = 0;
+					attributes[attributeCount].format = VK_FORMAT_R8G8B8A8_UNORM;
+					attributes[attributeCount].offset = key.hasColor ? colorOffset : 0;
+					++attributeCount;
+					attributes[attributeCount].location = 2;
+					attributes[attributeCount].binding = 0;
+					attributes[attributeCount].format = VK_FORMAT_R32G32_SFLOAT;
+					attributes[attributeCount].offset = key.hasTexCoord ? texOffset : 0;
+					++attributeCount;
+					attributes[attributeCount].location = 3;
+					attributes[attributeCount].binding = 0;
+					attributes[attributeCount].format = VK_FORMAT_R32G32B32_SFLOAT;
+					attributes[attributeCount].offset = key.hasNormal ? normalOffset : 0;
+					++attributeCount;
 
 					VkPipelineVertexInputStateCreateInfo vertexInput{};
 					vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -2250,6 +2365,112 @@ namespace eterbase
 			frame.alphaOp[0] = (float)ss.alphaArg1;
 			frame.alphaOp[1] = (float)ss.alphaArg2;
 
+			// Fixed-function lighting, mirroring GLRenderBackend::ApplyFixedFunctionLighting:
+			// enabled only when lighting is on and the draw carries normals; colours are
+			// clamped; light positions and directions are converted by the view matrix
+			// (eye space), as GL does with the modelview active when glLightfv runs.
+			const bool lightingOn = state.lighting != 0 && (state.fvf & D3DFVF_NORMAL) != 0 &&
+							(posType != D3DFVF_XYZRHW) && !Platform_IsLightingDisabled();
+			frame.lightFlags[0] = lightingOn ? 1.0f : 0.0f;
+			frame.lightFlags[1] = state.specularEnable ? 1.0f : 0.0f;
+			frame.lightFlags[2] = 0.0f;
+			frame.lightFlags[3] = 0.0f;
+			frame.globalAmbient[0] = ((state.ambient >> 16) & 0xFF) / 255.0f;
+			frame.globalAmbient[1] = ((state.ambient >> 8) & 0xFF) / 255.0f;
+			frame.globalAmbient[2] = (state.ambient & 0xFF) / 255.0f;
+			frame.globalAmbient[3] = ((state.ambient >> 24) & 0xFF) / 255.0f;
+			for (int c = 0; c < 3; ++c)
+			{
+				frame.matAmbient[c] = ClampColorL(state.material.ambient[c]);
+				frame.matDiffuse[c] = ClampColorL(state.material.diffuse[c]);
+				frame.matEmissive[c] = ClampColorL(state.material.emissive[c]);
+				frame.matSpecular[c] = state.specularEnable ? ClampColorL(state.material.specular[c]) : 0.0f;
+			}
+			frame.matAmbient[3] = ClampColorL(state.material.ambient[3]);
+			frame.matDiffuse[3] = ClampColorL(state.material.diffuse[3]);
+			frame.matEmissive[3] = ClampColorL(state.material.emissive[3]);
+			frame.matSpecular[3] = state.specularEnable ? ClampColorL(state.material.specular[3]) : 0.0f;
+			frame.matPower[0] = std::min(std::max(state.material.power, 0.0f), 128.0f);
+			frame.matPower[1] = 0.0f;
+			frame.matPower[2] = 0.0f;
+			frame.matPower[3] = 0.0f;
+			for (uint32_t li = 0; li < kRenderMaxLights; ++li)
+			{
+				const RenderLight& L = state.lights[li];
+				float* lp = frame.lightPos[li];
+				float* ld = frame.lightDir[li];
+				float* ldiff = frame.lightDiffuse[li];
+				float* lamb = frame.lightAmbient[li];
+				float* lspec = frame.lightSpecular[li];
+				float* latt = frame.lightAtten[li];
+				float* lpar = frame.lightParam[li];
+				std::memset(lp, 0, 16);
+				std::memset(ld, 0, 16);
+				std::memset(ldiff, 0, 16);
+				std::memset(lamb, 0, 16);
+				std::memset(lspec, 0, 16);
+				std::memset(latt, 0, 16);
+				std::memset(lpar, 0, 16);
+				if (!L.enabled || L.type == 0) continue;
+				lpar[2] = 1.0f;
+				lamb[0] = ClampColorL(L.ambient[0]);
+				lamb[1] = ClampColorL(L.ambient[1]);
+				lamb[2] = ClampColorL(L.ambient[2]);
+				ldiff[0] = ClampColorL(L.diffuse[0]);
+				ldiff[1] = ClampColorL(L.diffuse[1]);
+				ldiff[2] = ClampColorL(L.diffuse[2]);
+				lspec[0] = ClampColorL(L.specular[0]);
+				lspec[1] = ClampColorL(L.specular[1]);
+				lspec[2] = ClampColorL(L.specular[2]);
+				if (L.type == D3DLIGHT_DIRECTIONAL)
+				{
+					// GL uploads -direction with w = 0; Mesa transforms it by the active
+					// modelview (the view matrix) and normalizes.
+					const float in[3] = {-L.direction[0], -L.direction[1], -L.direction[2]};
+					float eye[3];
+					TransformByView(state.view, in, 0.0f, eye);
+					Normalize3L(eye);
+					lp[0] = eye[0];
+					lp[1] = eye[1];
+					lp[2] = eye[2];
+					lp[3] = 0.0f;
+					latt[0] = 1.0f;
+					continue;
+				}
+				float eyePos[3];
+				TransformByView(state.view, L.position, 1.0f, eyePos);
+				lp[0] = eyePos[0];
+				lp[1] = eyePos[1];
+				lp[2] = eyePos[2];
+				lp[3] = 1.0f;
+				float ca = L.attenuation[0];
+				const float la = L.attenuation[1];
+				const float qa = L.attenuation[2];
+				if (ca == 0.0f && la == 0.0f && qa == 0.0f) ca = 1.0f;
+				latt[0] = ca;
+				latt[1] = la;
+				latt[2] = qa;
+				if (L.type == D3DLIGHT_SPOT)
+				{
+					// GL_SPOT_DIRECTION goes through the normal matrix, the inverse
+					// transpose of the current modelview (orthonormal view -> the view
+					// matrix itself), then is normalized.
+					float eyeDir[3];
+					TransformNormalByView(state.view, L.direction, eyeDir);
+					Normalize3L(eyeDir);
+					ld[0] = eyeDir[0];
+					ld[1] = eyeDir[1];
+					ld[2] = eyeDir[2];
+					ld[3] = 1.0f;
+					float cutoff = L.phi * 57.2957795f * 0.5f;
+					if (cutoff < 0.5f) cutoff = 0.5f;
+					if (cutoff > 90.0f) cutoff = 90.0f;
+					lpar[0] = std::cos(cutoff * 3.14159265358979323846f / 180.0f);
+					lpar[1] = L.falloff;
+				}
+			}
+			ComputeNormalMatrix(state.view, state.world, frame.normalMat0, frame.normalMat1, frame.normalMat2);
+
 			std::memcpy(static_cast<uint8_t*>(m_impl->uboMapped) + (size_t)uboSlot * m_impl->uboStride, &frame,
 						sizeof(frame));
 
@@ -2265,21 +2486,23 @@ namespace eterbase
 			key.topology = (uint32_t)ToVkTopology((D3DPRIMITIVETYPE)call.primitiveType);
 			key.hasColor = hasColor ? 1 : 0;
 			key.hasTexCoord = hasTexCoord ? 1 : 0;
+			key.hasNormal = (fvf & D3DFVF_NORMAL) ? 1 : 0;
 			key.posRHW = (posType == D3DFVF_XYZRHW) ? 1 : 0;
 			key.targetFormat = m_impl->presenting ? 1 : 0;
 
 			uint32_t colorOffset = 0;
 			uint32_t texOffset = 0;
+			uint32_t normalOffset = 0;
 			{
 				size_t offset = (posType == D3DFVF_XYZRHW) ? 16 : 12;
-				if (fvf & D3DFVF_NORMAL) offset += 12;
+				if (fvf & D3DFVF_NORMAL) { normalOffset = (uint32_t)offset; offset += 12; }
 				if (fvf & D3DFVF_PSIZE) offset += 4;
 				if (hasColor) { colorOffset = (uint32_t)offset; offset += 4; }
 				if (fvf & D3DFVF_SPECULAR) offset += 4;
 				texOffset = (uint32_t)offset;
 			}
 
-			VkPipeline pipeline = m_impl->GetPipeline(key, stride, colorOffset, texOffset);
+			VkPipeline pipeline = m_impl->GetPipeline(key, stride, colorOffset, texOffset, normalOffset);
 			if (!pipeline) return;
 
 			// Texture descriptor set.
