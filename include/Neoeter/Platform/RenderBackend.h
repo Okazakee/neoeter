@@ -243,7 +243,13 @@ class IRenderBackend
 
 		virtual uintptr_t GetNativeTexture(RenderHandle texture) = 0;
 
-		// Render targets and frame.
+		// Render targets and frame. The Bind* entry points are best-effort and
+		// return no status (D3D9's SetRenderTarget / SetDepthStencilSurface /
+		// SetTexture accept an unknown or destroyed object as a no-op and
+		// return S_OK): an unknown colour handle restores the default target,
+		// an unusable depth handle is ignored, and a colour handle without
+		// storage leaves the target incomplete so Clear/Draw report failure
+		// instead of drawing somewhere else.
 		virtual void BindDefaultRenderTarget() = 0;
 		virtual void BindRenderTarget(RenderHandle colorTexture) = 0;
 		virtual void BindDepthStencil(RenderHandle depthStencil) = 0;
@@ -265,8 +271,11 @@ class IRenderBackend
 		// acquire failure); the façade surfaces E_FAIL from BeginScene.
 		virtual bool BeginFrame() = 0;
 		// False when the presented frame could not be submitted (submit/present
-		// failure); out-of-date swapchains are not failures. The façade
-		// surfaces E_FAIL from EndScene.
+		// or wait failure); out-of-date swapchains are not failures. The window
+		// layer owns presentation and calls this after EndScene (CMSWindow::
+		// Present logs a false result); IDirect3DDevice9::EndScene only closes
+		// the recorded frame and returns S_OK, because the window layer, not
+		// the device, owns the swapchain.
 		virtual bool Present() = 0;
 
 		// Optional presentation surface. The window layer creates the native
@@ -289,11 +298,15 @@ class IRenderBackend
 		}
 
 		// Binds a stage texture immediately, preserving the D3D9 façade's
-		// SetTexture timing.
+		// SetTexture timing. Best-effort like SetTexture: an unknown handle
+		// unbinds the stage, a stage the backend does not apply is ignored.
 		virtual void BindStageTexture(uint32_t stage, RenderHandle texture) = 0;
 
 		// Applies a full snapshot. The GL backend is immediate and issues the
 		// corresponding GL state now; a compiled backend records the key instead.
+		// Best-effort (void): when a snapshot cannot be established (e.g. a
+		// required shader program is unavailable) the Draw() that uses it
+		// reports the failure instead of rendering with partial state.
 		virtual void ApplyState(const RenderState& state) = 0;
 
 		// One draw. False when the backend could not record/execute the draw

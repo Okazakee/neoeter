@@ -954,6 +954,25 @@ void main()
 
 		} // namespace
 
+		// GL error state is sticky: an error left by an earlier call must not
+		// hide or fake the result of the operation being checked (B04).
+		// DrainGLErrors discards (and reports) pending errors before an
+		// operation; CheckGLError reports what the operation itself raised.
+		void DrainGLErrors(const char* where)
+		{
+			for (GLenum e = glGetError(); e != GL_NO_ERROR; e = glGetError())
+				std::fprintf(stderr, "[gl] %s: discarded stale GL error 0x%04x\n", where, (unsigned)e);
+		}
+
+		bool CheckGLError(const char* where)
+		{
+			const GLenum err = glGetError();
+			if (err == GL_NO_ERROR) return false;
+			std::fprintf(stderr, "[gl] %s failed: GL error 0x%04x\n", where, (unsigned)err);
+			while (glGetError() != GL_NO_ERROR) {}
+			return true;
+		}
+
 		GLRenderBackend::~GLRenderBackend()
 		{
 			for (auto& slot : m_resources)
@@ -1147,6 +1166,7 @@ void main()
 		{
 			ResourceSlot* slot = Lookup(texture, ResourceKind::Texture);
 			if (!slot || !data || dataSize == 0) return false;
+			DrainGLErrors("UploadTextureLevel");
 
 			if (!slot->glName)
 			{
@@ -1256,13 +1276,16 @@ void main()
 			{
 				glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, mipW, mipH, 0, GL_BGRA, GL_UNSIGNED_BYTE, data);
 			}
-			return true;
+			// A rejected upload (size/format/out of memory) must not report
+			// success: the facade keeps the texture dirty for a retry (B04).
+			return !CheckGLError("UploadTextureLevel");
 		}
 
 		bool GLRenderBackend::FinalizeTexture(RenderHandle texture, uint32_t maxLevel)
 		{
 			ResourceSlot* slot = Lookup(texture, ResourceKind::Texture);
 			if (!slot || !slot->glName) return false;
+			DrainGLErrors("FinalizeTexture");
 
 			glBindTexture(GL_TEXTURE_2D, slot->glName);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)maxLevel);
@@ -1277,7 +1300,7 @@ void main()
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-			return true;
+			return !CheckGLError("FinalizeTexture");
 		}
 
 		void GLRenderBackend::EnsureFramebuffer()
@@ -1555,6 +1578,7 @@ void main()
 		{
 			EnsureDefaultFramebuffer();
 			if (!EnsureDepthOfFieldProgram()) return false;
+			DrainGLErrors("PostProcessDepthOfField");
 
 			const ResourceSlot* color = Lookup(colorTexture, ResourceKind::Texture);
 			const ResourceSlot* depth = Lookup(depthTexture, ResourceKind::DepthTexture);
@@ -1660,7 +1684,7 @@ void main()
 			glMatrixMode(GL_MODELVIEW);
 
 			glPopAttrib();
-			return true;
+			return !CheckGLError("PostProcessDepthOfField");
 		}
 
 		void GLRenderBackend::SetViewport(int32_t x, int32_t y, uint32_t width, uint32_t height)
@@ -1722,7 +1746,7 @@ void main()
 				glDepthMask(GL_FALSE);
 			if (scissorEnabled)
 				glEnable(GL_SCISSOR_TEST);
-			return true;
+			return !CheckGLError("Clear");
 		}
 
 		bool GLRenderBackend::BeginFrame()
@@ -2272,7 +2296,9 @@ void main()
 				TeardownVertexArrays(call.fvf);
 				if (rangeFog)
 					glDisableClientState(0x8457 /* GL_FOG_COORD_ARRAY */);
-				return true;
+				// A failed draw (e.g. a rejected allocation during the state
+				// setup) must not report success (B04).
+				return !CheckGLError("Draw");
 			};
 
 			const ResourceSlot* sphereMap = Lookup(call.state.textures[1], ResourceKind::Texture);

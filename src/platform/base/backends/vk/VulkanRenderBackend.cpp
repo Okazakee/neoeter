@@ -2926,6 +2926,16 @@ namespace eterbase
 				std::fprintf(stderr, "[VK] texture upload rejected (invalid handle, empty data or no device)\n");
 				return false;
 			}
+			// Image limits are not enforced by every driver at vkCreateImage:
+			// reject an upload the device cannot hold instead of publishing an
+			// unusable texture (G4.4/B04).
+			const RenderCaps caps = Caps();
+			if (caps.maxTextureSize && (width > caps.maxTextureSize || height > caps.maxTextureSize))
+			{
+				std::fprintf(stderr, "[VK] texture upload rejected: %ux%u exceeds maxTextureSize %u\n",
+							 width, height, caps.maxTextureSize);
+				return false;
+			}
 
 			std::vector<uint8_t> rgba;
 			if (!ConvertTextureToRgba(format, width, height, data, dataSize, rgba))

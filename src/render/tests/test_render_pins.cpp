@@ -685,6 +685,30 @@ int main()
 	unsetenv("OPENMT2_GL_COMBINE_FAIL");
 	split->Release();
 
+	// ------------------------------------------- 9. upload failure propagation (P1-6 B04)
+	TEST_SECTION("a rejected texture upload fails through UnlockRect");
+	{
+		const RenderCaps caps = Platform_GetRenderBackend().Caps();
+		const UINT tooBig = caps.maxTextureSize ? caps.maxTextureSize * 2 + 1 : 0;
+		LPDIRECT3DTEXTURE9 huge = nullptr;
+		HRESULT createHr = E_FAIL;
+		if (tooBig > 0)
+			createHr = D3DXCreateTexture(d3d, tooBig, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &huge);
+		std::printf("[info] %s oversize maxTextureSize=%u create=0x%08x\n", rendererTag,
+					caps.maxTextureSize, (unsigned)createHr);
+		if (SUCCEEDED(createHr) && huge)
+		{
+			D3DLOCKED_RECT locked = {};
+			HRESULT unlockHr = E_FAIL;
+			if (SUCCEEDED(huge->LockRect(0, &locked, nullptr, 0)))
+				unlockHr = huge->UnlockRect(0);
+			std::printf("[info] %s oversize upload unlock=0x%08x\n", rendererTag, (unsigned)unlockHr);
+			TEST_ASSERT_MSG(unlockHr == E_FAIL,
+							"an upload wider than maxTextureSize must fail through UnlockRect");
+			huge->Release();
+		}
+	}
+
 	white->Release();
 	green->Release();
 	device.Destroy();

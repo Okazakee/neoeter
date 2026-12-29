@@ -100,7 +100,13 @@ RenderHandle IDirect3DTexture9::GetTextureHandle()
 		if (m_bDepthTexture)
 			m_handle = Backend().CreateDepthTexture(m_width, m_height);
 		else if (!m_data.empty())
-			UploadToBackend();
+		{
+			// A failed upload must not publish an allocated-but-unusable
+			// handle: the texture stays unbound (handle 0) until an UnlockRect
+			// retry succeeds (G4.4/B04).
+			if (!UploadToBackend())
+				return RenderHandle{0, 0};
+		}
 	}
 	return m_handle;
 }
@@ -232,8 +238,15 @@ bool IDirect3DTexture9::UploadToBackend()
 	if (ok)
 		ok = Backend().FinalizeTexture(m_handle, maxLevel);
 	if (ok)
+	{
 		m_dirty = false;
-	return ok;
+		return true;
+	}
+	// Keep m_dirty so a later UnlockRect retries, and drop the backend handle so
+	// an allocated-but-unusable name is never published (G4.4/B04).
+	Backend().Destroy(m_handle);
+	m_handle = RenderHandle{0, 0};
+	return false;
 }
 
 size_t IDirect3DTexture9::GetFormatBytesPerPixel(D3DFORMAT fmt)
