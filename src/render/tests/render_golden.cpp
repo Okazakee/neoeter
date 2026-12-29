@@ -33,6 +33,7 @@
 #include <support/TestAssert.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -81,6 +82,49 @@ namespace
 
 	constexpr uint32_t kFvfRHW = D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1;
 
+	// P1-1 parity fixtures: per-vertex specular, two texture coordinate sets.
+	struct VertexSpec
+	{
+			float x;
+			float y;
+			float z;
+			uint32_t color;
+			uint32_t specular;
+			float u;
+			float v;
+	};
+
+	constexpr uint32_t kFvfSpec = D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX1;
+
+	struct VertexTwoTex
+	{
+			float x;
+			float y;
+			float z;
+			uint32_t color;
+			float u;
+			float v;
+			float u1;
+			float v1;
+	};
+
+	constexpr uint32_t kFvfTwoTex = D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2;
+
+	struct VertexNormal
+	{
+			float x;
+			float y;
+			float z;
+			float nx;
+			float ny;
+			float nz;
+			uint32_t color;
+			float u;
+			float v;
+	};
+
+	constexpr uint32_t kFvfNormal = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX1;
+
 	struct Renderer : public CGraphicBase
 	{
 			LPDIRECT3DDEVICE9 Device() const { return ms_lpd3dDevice; }
@@ -123,7 +167,52 @@ namespace
 				STATEMANAGER.DrawPrimitiveUP(primitive, primitiveCount, vertices.data(),
 											 static_cast<uint32_t>(sizeof(VertexRHW)));
 			}
+
+			void DrawFvf(uint32_t fvf, D3DPRIMITIVETYPE primitive, uint32_t primitiveCount,
+						 const void* vertices, uint32_t stride)
+			{
+				Device()->SetFVF(fvf);
+				STATEMANAGER.DrawPrimitiveUP(primitive, primitiveCount, vertices, stride);
+			}
 	};
+
+	// Probe helpers for the P1-1 fixtures. The runners print every mismatch and
+	// mark the scene failed without aborting, so one bad op does not hide the
+	// remaining probes.
+	bool ProbePixel(const render::Image& image, const char* label, int x, int y,
+					float er, float eg, float eb, float ea, int tolerance = 2)
+	{
+		if (x < 0 || y < 0 || x >= image.width || y >= image.height)
+		{
+			std::fprintf(stderr, "[FAIL] probe %s: sample (%d,%d) outside image\n", label, x, y);
+			return false;
+		}
+		const uint8_t* p = &image.rgba[((size_t)y * image.width + x) * 4];
+		const float want[4] = {er * 255.0f, eg * 255.0f, eb * 255.0f, ea * 255.0f};
+		bool ok = true;
+		for (int c = 0; c < 4; ++c)
+		{
+			const int w = (int)std::lround(want[c]);
+			const int got = (int)p[c];
+			if (std::abs(got - w) > tolerance)
+				ok = false;
+		}
+		if (!ok)
+		{
+			std::fprintf(stderr,
+						 "[FAIL] probe %s at (%d,%d): got=(%u,%u,%u,%u) want=(%.2f,%.2f,%.2f,%.2f) tol=%d\n",
+						 label, x, y, p[0], p[1], p[2], p[3], want[0], want[1], want[2], want[3],
+						 tolerance);
+		}
+		return ok;
+	}
+
+	bool ProbePixelBytes(const render::Image& image, const char* label, int x, int y,
+						 int r, int g, int b, int a, int tolerance = 2)
+	{
+		return ProbePixel(image, label, x, y, r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f,
+						  tolerance);
+	}
 
 	// ---------------------------------------------------------------------------
 	// Deterministic state and geometry helpers
@@ -799,10 +888,125 @@ namespace
 					  Quad(60.0f, 40.0f, 140.0f, 110.0f, -0.5f, D3DCOLOR_ARGB(160, 230, 80, 60)));
 	}
 
+	// --- P1-1 parity fixtures -------------------------------------------------
+
+	std::vector<VertexSpec> QuadSpec(float left, float top, float right, float bottom, float z,
+									 uint32_t color, uint32_t specular, float u0, float v0,
+									 float u1, float v1)
+	{
+		return {
+			{left, top, z, color, specular, u0, v0},
+			{right, top, z, color, specular, u1, v0},
+			{right, bottom, z, color, specular, u1, v1},
+			{left, top, z, color, specular, u0, v0},
+			{right, bottom, z, color, specular, u1, v1},
+			{left, bottom, z, color, specular, u0, v1},
+		};
+	}
+
+	std::vector<VertexTwoTex> QuadTwoTex(float left, float top, float right, float bottom, float z,
+										 uint32_t color)
+	{
+		return {
+			{left, top, z, color, 0.0f, 0.0f, 0.0f, 0.0f},
+			{right, top, z, color, 1.0f, 0.0f, 1.0f, 0.0f},
+			{right, bottom, z, color, 1.0f, 1.0f, 1.0f, 1.0f},
+			{left, top, z, color, 0.0f, 0.0f, 0.0f, 0.0f},
+			{right, bottom, z, color, 1.0f, 1.0f, 1.0f, 1.0f},
+			{left, bottom, z, color, 0.0f, 1.0f, 0.0f, 1.0f},
+		};
+	}
+
+	std::vector<VertexNormal> QuadNormal(float left, float top, float right, float bottom, float z,
+										 uint32_t color)
+	{
+		return {
+			{left, top, z, 0.0f, 0.0f, 1.0f, color, 0.0f, 0.0f},
+			{right, top, z, 0.0f, 0.0f, 1.0f, color, 1.0f, 0.0f},
+			{right, bottom, z, 0.0f, 0.0f, 1.0f, color, 1.0f, 1.0f},
+			{left, top, z, 0.0f, 0.0f, 1.0f, color, 0.0f, 0.0f},
+			{right, bottom, z, 0.0f, 0.0f, 1.0f, color, 1.0f, 1.0f},
+			{left, bottom, z, 0.0f, 0.0f, 1.0f, color, 0.0f, 1.0f},
+		};
+	}
+
+
+
+	// G1.1: stage-1 MODULATEALPHA_ADDCOLOR two-pass specular split. Left quad
+	// textureFactor alpha 128 (<0/255> base alpha) adds glow * 0.5; right quad
+	// textureFactor alpha 0 gates the glow pass off.
+	void SceneSpecularAddColor(Renderer& renderer)
+	{
+		Perspective(renderer, 0.0f, 0.0f, 3.0f);
+		STATEMANAGER.SetRenderState(D3DRS_LIGHTING, FALSE);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+		STATEMANAGER.SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+
+		LPDIRECT3DTEXTURE9 base = CreateTexture(renderer.Device(), 4, 4,
+			std::vector<uint32_t>(16, D3DCOLOR_ARGB(255, 80, 40, 20)));
+		LPDIRECT3DTEXTURE9 glow = CreateTexture(renderer.Device(), 4, 4,
+			std::vector<uint32_t>(16, D3DCOLOR_ARGB(255, 200, 180, 40)));
+		TEST_ASSERT(base != nullptr && glow != nullptr);
+
+		STATEMANAGER.SetTexture(0, base);
+		STATEMANAGER.SetTexture(1, glow);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(1, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(1, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_TFACTOR);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATEALPHA_ADDCOLOR);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_COLORARG1, D3DTA_CURRENT);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_COLORARG2, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_ALPHAARG1, D3DTA_CURRENT);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR);
+
+		std::vector<VertexNormal> left = QuadNormal(-1.5f, -1.2f, -0.15f, 1.2f, -1.0f,
+			D3DCOLOR_ARGB(255, 255, 255, 255));
+		STATEMANAGER.SetRenderState(D3DRS_TEXTUREFACTOR, D3DCOLOR_ARGB(128, 255, 255, 255));
+		renderer.DrawFvf(kFvfNormal, D3DPT_TRIANGLELIST, 2, left.data(), sizeof(VertexNormal));
+
+		std::vector<VertexNormal> right = QuadNormal(0.15f, -1.2f, 1.5f, 1.2f, -1.0f,
+			D3DCOLOR_ARGB(255, 255, 255, 255));
+		STATEMANAGER.SetRenderState(D3DRS_TEXTUREFACTOR, D3DCOLOR_ARGB(0, 255, 255, 255));
+		renderer.DrawFvf(kFvfNormal, D3DPT_TRIANGLELIST, 2, right.data(), sizeof(VertexNormal));
+
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+		STATEMANAGER.SetTexture(0, nullptr);
+		STATEMANAGER.SetTexture(1, nullptr);
+		base->Release();
+		glow->Release();
+	}
+
+	bool VerifySpecularAddColor(const render::Image& image)
+	{
+		bool ok = true;
+		const float a = 128.0f / 255.0f;
+		const float er = (80.0f + 200.0f * a) / 255.0f;
+		const float eg = (40.0f + 180.0f * a) / 255.0f;
+		const float eb = (20.0f + 40.0f * a) / 255.0f;
+		ok &= ProbePixel(image, "specular_addcolor/tfactor_alpha_128", 60, 60, er, eg, eb,
+						 128.0f / 255.0f, 3);
+		ok &= ProbePixelBytes(image, "specular_addcolor/tfactor_alpha_0", 101, 60, 80, 40, 20, 0, 3);
+		return ok;
+	}
+
+
+
+
+
 	struct Scene
 	{
 			const char* name;
 			void (*draw)(Renderer&);
+			bool (*verify)(const render::Image&) = nullptr;
 	};
 
 	const Scene kScenes[] = {
@@ -831,6 +1035,7 @@ namespace
 		{"texture_mip", SceneTextureMip},
 		{"incremental_state", SceneIncrementalState},
 		{"incremental_overdraw", SceneIncrementalOverdraw},
+		{"specular_addcolor", SceneSpecularAddColor, VerifySpecularAddColor},
 	};
 
 	// ---------------------------------------------------------------------------
@@ -993,6 +1198,7 @@ int main(int argc, char** argv)
 		}
 
 		const std::string hash = render::FormatHash(render::PixelHash(image));
+		const bool probesOk = scene.verify ? scene.verify(image) : true;
 
 		if (options.update)
 		{
@@ -1011,7 +1217,13 @@ int main(int argc, char** argv)
 				continue;
 			}
 			std::printf("[update] %-20s %s  raw=%s\n", scene.name, outputPath.c_str(), hash.c_str());
-			++passed;
+			if (!probesOk)
+			{
+				std::fprintf(stderr, "[FAIL] %s: pixel probes failed\n", scene.name);
+				++failed;
+			}
+			else
+				++passed;
 			continue;
 		}
 
@@ -1029,10 +1241,13 @@ int main(int argc, char** argv)
 
 		const render::DiffStats stats = render::CompareImages(golden, image, options.tolerance);
 		const double similarityPercent = stats.similarity * 100.0;
-		const bool ok = stats.totalPixels > 0 && similarityPercent >= options.minSimilarity;
+		const bool goldenOk = stats.totalPixels > 0 && similarityPercent >= options.minSimilarity;
+		const bool ok = goldenOk && probesOk;
 		std::printf("[%s] %-20s similarity=%6.2f%% max_delta=%3d mae=%6.3f pixels=%zu raw=%s\n",
 					ok ? "PASS" : "FAIL", scene.name, similarityPercent, stats.maxDelta,
 					stats.meanAbsError, stats.totalPixels, hash.c_str());
+		if (!ok && !probesOk)
+			std::fprintf(stderr, "[FAIL] %s: pixel probes failed\n", scene.name);
 		if (ok)
 			++passed;
 		else

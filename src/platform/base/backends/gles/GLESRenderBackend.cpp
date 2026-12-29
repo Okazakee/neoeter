@@ -1580,8 +1580,46 @@ void main()
 
 		void GLESRenderBackend::Draw(const DrawCall& call)
 		{
+			// Mirror the desktop GL backend's stage-1 specular split: base draw
+			// without stage 1, then an additive glow pass weighted by the base
+			// alpha (destination alpha masked off), gated by texture-factor alpha.
+			const ResourceSlot* sphereMap = Lookup(call.state.textures[1], ResourceKind::Texture);
+			const bool specularAdd = sphereMap && sphereMap->glName &&
+									 call.state.stages[1].colorOp == D3DTOP_MODULATEALPHA_ADDCOLOR;
+			if (!specularAdd)
+			{
+				DrawOnce(call, call.state, true);
+				return;
+			}
+
+			RenderState baseState = call.state;
+			baseState.stages[1].colorOp = D3DTOP_DISABLE;
+			baseState.stages[1].alphaOp = D3DTOP_DISABLE;
+			DrawOnce(call, baseState, true);
+
+			if ((call.state.textureFactor >> 24) == 0)
+				return;
+
+			RenderState glowState = call.state;
+			glowState.stages[1].colorOp = D3DTOP_SELECTARG2;
+			glowState.stages[1].colorArg2 = D3DTA_TEXTURE;
+			glowState.stages[1].alphaOp = D3DTOP_SELECTARG1;
+			glowState.stages[1].alphaArg1 = D3DTA_CURRENT;
+			glowState.alphaBlendEnable = true;
+			glowState.srcBlend = D3DBLEND_SRCALPHA;
+			glowState.destBlend = D3DBLEND_ONE;
+			glowState.zWriteEnable = false;
+			if (glowState.zEnable)
+				glowState.zFunc = D3DCMP_LESSEQUAL;
+			DrawOnce(call, glowState, false);
+		}
+
+		void GLESRenderBackend::DrawOnce(const DrawCall& call, const RenderState& state, bool writeAlpha)
+		{
 			if (!EnsureProgram()) return;
-			ApplyState(call.state);
+			ApplyState(state);
+			if (!writeAlpha)
+				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
 
 			const DWORD fvf = call.fvf;
 			const uint32_t stride = call.stride;
@@ -1704,6 +1742,8 @@ void main()
 
 			glBindVertexArray(0);
 			glBindBuffer(GL_ARRAY_BUFFER, 0);
+			if (!writeAlpha)
+				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 		}
 
 		bool GLESRenderBackend::Readback(uint32_t x, uint32_t y, uint32_t width, uint32_t height,

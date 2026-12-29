@@ -488,15 +488,17 @@ namespace eterbase
 					uint32_t posRHW;
 					uint32_t targetFormat; // 0 = offscreen colour format, 1 = swapchain format
 					uint32_t flipWinding;  // 1 when the projection y is mirrored (render-target flip)
+					uint32_t alphaWrite;   // 0 when a glow pass masks the destination alpha (GL glColorMask)
 
 					bool operator<(const PipelineKey& o) const
 					{
 						return std::tie(blendEnable, srcBlend, dstBlend, depthEnable, depthWrite, depthFunc,
 										cullMode, topology, hasColor, hasTexCoord, hasTexCoord1, hasNormal, posRHW,
-										targetFormat, flipWinding) <
+										targetFormat, flipWinding, alphaWrite) <
 							   std::tie(o.blendEnable, o.srcBlend, o.dstBlend, o.depthEnable, o.depthWrite,
 										o.depthFunc, o.cullMode, o.topology, o.hasColor, o.hasTexCoord,
-										o.hasTexCoord1, o.hasNormal, o.posRHW, o.targetFormat, o.flipWinding);
+										o.hasTexCoord1, o.hasNormal, o.posRHW, o.targetFormat, o.flipWinding,
+										o.alphaWrite);
 					}
 			};
 
@@ -1357,7 +1359,7 @@ namespace eterbase
 					blendAttachment.dstAlphaBlendFactor = ToVkBlend(key.dstBlend);
 					blendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
 					blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-													 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+												 VK_COLOR_COMPONENT_B_BIT | (key.alphaWrite ? VK_COLOR_COMPONENT_A_BIT : 0u);
 
 					VkPipelineColorBlendStateCreateInfo colorBlend{};
 					colorBlend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
@@ -2306,10 +2308,47 @@ namespace eterbase
 
 		void VulkanRenderBackend::Draw(const DrawCall& call)
 		{
+			// Mirror the desktop GL backend's stage-1 specular split: the base
+			// draw runs without stage 1, then an additive glow pass renders the
+			// sphere-map texture weighted by the base alpha. The texture-factor
+			// alpha gates the glow pass exactly like GL's Draw().
+			const ResourceSlot* sphereMap = m_impl->Lookup(call.state.textures[1], ResourceKind::Texture);
+			const bool specularAdd = sphereMap && sphereMap->texture.image &&
+									 call.state.stages[1].colorOp == D3DTOP_MODULATEALPHA_ADDCOLOR;
+			if (!specularAdd)
+			{
+				DrawOnce(call, call.state, true);
+				return;
+			}
+
+			RenderState baseState = call.state;
+			baseState.stages[1].colorOp = D3DTOP_DISABLE;
+			baseState.stages[1].alphaOp = D3DTOP_DISABLE;
+			DrawOnce(call, baseState, true);
+
+			if ((call.state.textureFactor >> 24) == 0)
+				return;
+
+			RenderState glowState = call.state;
+			glowState.stages[1].colorOp = D3DTOP_SELECTARG2;
+			glowState.stages[1].colorArg2 = D3DTA_TEXTURE;
+			glowState.stages[1].alphaOp = D3DTOP_SELECTARG1;
+			glowState.stages[1].alphaArg1 = D3DTA_CURRENT;
+			glowState.alphaBlendEnable = true;
+			glowState.srcBlend = D3DBLEND_SRCALPHA;
+			glowState.destBlend = D3DBLEND_ONE;
+			glowState.zWriteEnable = false;
+			if (glowState.zEnable)
+				glowState.zFunc = D3DCMP_LESSEQUAL;
+			DrawOnce(call, glowState, false);
+		}
+
+		void VulkanRenderBackend::DrawOnce(const DrawCall& call, const RenderState& inputState, bool writeAlpha)
+		{
 			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording() || !m_impl->BeginRenderPassIfNeeded())
 				return;
 			// The façade hands the full snapshot to Draw(); ApplyState records it.
-			ApplyState(call.state);
+			ApplyState(inputState);
 			if (!m_impl->hasPendingState) return;
 			const RenderState& state = m_impl->pendingState;
 
@@ -2628,6 +2667,7 @@ namespace eterbase
 			key.hasNormal = (fvf & D3DFVF_NORMAL) ? 1 : 0;
 			key.posRHW = (posType == D3DFVF_XYZRHW) ? 1 : 0;
 			key.targetFormat = m_impl->presenting ? 1 : 0;
+			key.alphaWrite = writeAlpha ? 1 : 0;
 
 			uint32_t colorOffset = 0;
 			uint32_t texOffset = 0;

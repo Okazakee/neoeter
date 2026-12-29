@@ -66,6 +66,8 @@ namespace eterbase
 							  uint32_t* outArgb) override;
 
 			private:
+				void DrawOnce(const DrawCall& call, const RenderState& state, bool writeAlpha);
+
 				struct Impl;
 				Impl* m_impl = nullptr;
 		};

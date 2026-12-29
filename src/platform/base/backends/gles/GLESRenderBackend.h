@@ -85,6 +85,7 @@ namespace eterbase
 				bool EnsureProgram();
 				bool EnsureDepthOfFieldProgram();
 				void BindTextureStage(uint32_t stage, const RenderState& state);
+				void DrawOnce(const DrawCall& call, const RenderState& state, bool writeAlpha);
 
 				std::vector<ResourceSlot> m_resources;
 				uint32_t m_framebuffer = 0;
