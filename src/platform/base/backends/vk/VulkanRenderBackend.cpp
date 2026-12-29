@@ -581,6 +581,8 @@ namespace eterbase
 				// Offscreen default target.
 				uint32_t targetWidth = 0;
 				uint32_t targetHeight = 0;
+				uint32_t pendingResizeWidth = 0;
+				uint32_t pendingResizeHeight = 0;
 				VkImageLayout offscreenColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 				VkImageLayout offscreenDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
@@ -2910,7 +2912,12 @@ namespace eterbase
 			if (m_impl->targetWidth >= width && m_impl->targetHeight >= height) return;
 			const uint32_t needW = std::max(width, m_impl->targetWidth);
 			const uint32_t needH = std::max(height, m_impl->targetHeight);
-			if (!m_impl->EnsureOffscreen(needW, needH)) return;
+			if (!m_impl->EnsureOffscreen(needW, needH))
+			{
+				// A frame is in flight: apply the resize at the next BeginFrame.
+				m_impl->pendingResizeWidth = std::max(m_impl->pendingResizeWidth, needW);
+				m_impl->pendingResizeHeight = std::max(m_impl->pendingResizeHeight, needH);
+			}
 		}
 
 		void VulkanRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
@@ -2979,6 +2986,20 @@ namespace eterbase
 			{
 				m_impl->uboUsed = 0;
 				m_impl->vboUsed = 0;
+			}
+			// A deferred default-target resize (requested while a frame was being
+			// recorded) is applied here, between frames.
+			if (!m_impl->renderPassActive && !m_impl->cmdRecording &&
+				(m_impl->pendingResizeWidth > m_impl->targetWidth ||
+				 m_impl->pendingResizeHeight > m_impl->targetHeight))
+			{
+				const uint32_t needW = std::max(m_impl->pendingResizeWidth, m_impl->targetWidth);
+				const uint32_t needH = std::max(m_impl->pendingResizeHeight, m_impl->targetHeight);
+				if (m_impl->EnsureOffscreen(needW, needH))
+				{
+					m_impl->pendingResizeWidth = 0;
+					m_impl->pendingResizeHeight = 0;
+				}
 			}
 			// Every frame starts on the default target (backbuffer/swapchain).
 			m_impl->targetKind = Impl::TargetKind::Default;

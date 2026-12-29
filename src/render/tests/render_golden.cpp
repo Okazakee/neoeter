@@ -1554,6 +1554,67 @@ namespace
 		return ok;
 	}
 
+	// G2.3: clear before the viewport matches the target, depth-only clear, clear
+	// ignoring the viewport on the backbuffer, viewport/state restoration.
+	void SceneClearBeforeViewport(Renderer& renderer)
+	{
+		LPDIRECT3DDEVICE9 device = renderer.Device();
+		LPDIRECT3DTEXTURE9 rtD = nullptr;
+		LPDIRECT3DSURFACE9 surfD = nullptr;
+		LPDIRECT3DSURFACE9 depthD = nullptr;
+		TEST_ASSERT(CreateRenderTarget(device, 64, 48, &rtD, &surfD));
+		TEST_ASSERT(SUCCEEDED(device->CreateDepthStencilSurface(64, 48, D3DFMT_D24S8,
+				D3DMULTISAMPLE_NONE, 0, TRUE, &depthD, nullptr)));
+
+		// The viewport is still the 160x120 backbuffer one while target D is bound:
+		// the clear must cover the whole 64x48 target anyway.
+		device->SetRenderTarget(0, surfD);
+		device->SetDepthStencilSurface(depthD);
+		device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL,
+					  D3DCOLOR_ARGB(255, 17, 34, 51), 1.0f, 7);
+		SetViewportRect(renderer, 0, 0, 64, 48);
+		OrthoSize(renderer, 64.0f, 48.0f);
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+		STATEMANAGER.SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+		STATEMANAGER.SetTexture(0, nullptr);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(8.0f, 8.0f, 56.0f, 40.0f, -0.2f, D3DCOLOR_ARGB(255, 200, 60, 50)));
+		device->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(8.0f, 8.0f, 56.0f, 40.0f, -0.8f, D3DCOLOR_ARGB(255, 50, 90, 220)));
+
+		// Clear the backbuffer while the viewport is still 64x48: the clear must
+		// cover the whole 160x120 backbuffer, independent of the viewport.
+		device->SetRenderTarget(0, nullptr);
+		device->SetDepthStencilSurface(nullptr);
+		device->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_ARGB(255, 68, 85, 102), 1.0f, 0);
+		SetViewportRect(renderer, 0, 0, kWidth, kHeight);
+		OrthoSize(renderer, static_cast<float>(kWidth), static_cast<float>(kHeight));
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, FALSE);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(70.0f, 50.0f, 90.0f, 70.0f, -0.5f, D3DCOLOR_ARGB(255, 200, 120, 40)));
+		DrawSampledQuad(renderer, rtD, 0.0f, 0.0f, 64.0f, 48.0f);
+		STATEMANAGER.SetTexture(0, nullptr);
+
+		surfD->Release();
+		rtD->Release();
+		depthD->Release();
+	}
+
+	bool VerifyClearBeforeViewport(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "clear_before_viewport/depth_clear_blue", 30, 24, 50, 90, 220, 255, 3);
+		ok &= ProbePixelBytes(image, "clear_before_viewport/target_clear_corner", 60, 44, 17, 34, 51, 255, 3);
+		ok &= ProbePixelBytes(image, "clear_before_viewport/full_clear_top", 140, 20, 68, 85, 102, 255, 3);
+		ok &= ProbePixelBytes(image, "clear_before_viewport/full_clear_bottom", 120, 100, 68, 85, 102, 255, 3);
+		ok &= ProbePixelBytes(image, "clear_before_viewport/marker", 80, 60, 200, 120, 40, 255, 3);
+		return ok;
+	}
+
 	// G2.2: depth of field over a perspective scene: the near focus plane stays
 	// sharp, the far background is blurred by the 12-tap disc, HUD stays crisp.
 	void SceneDofQuad(Renderer& renderer)
@@ -1782,6 +1843,7 @@ namespace
 		{"texop_matrix", SceneTexOpMatrix, VerifyTexOpMatrix},
 		{"rtt_targets", SceneRttTargets, VerifyRttTargets},
 		{"rtt_handles", SceneRttHandles, VerifyRttHandles},
+		{"clear_before_viewport", SceneClearBeforeViewport, VerifyClearBeforeViewport},
 		{"dof_quad", SceneDofQuad, VerifyDofQuad},
 		{"dof_gradient", SceneDofGradient, VerifyDofGradient},
 	};

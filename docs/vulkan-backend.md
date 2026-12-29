@@ -15,6 +15,17 @@ time with `glslc` and embedded in the binary.
 - **Offscreen target**: the default render target is a backend-owned colour
   image (R8G8B8A8_UNORM) + depth image (D32_SFLOAT); `Readback()` copies it to
   a staging buffer.
+- **Render targets**: `BindRenderTarget` selects a colour texture (created with
+  `COLOR_ATTACHMENT` usage) optionally paired with a depth-only surface or a
+  sampleable depth texture; render passes and framebuffers are cached by
+  attachment view/format/extent, images are transitioned from tracked layouts
+  (render-target colour/depth end in `SHADER_READ_ONLY_OPTIMAL`), and colour
+  rebind detaches depth like GL/GLES. Incomplete or storage-less handles fail
+  honestly (no draw/clear); lost handles restore the default target.
+- **Depth of field**: `PostProcessDepthOfField` runs a GLSL 450 port of the GL
+  pass (`backends/vk/shaders/dof.{vert,frag}`): linearised depth, circle of
+  confusion and the 12-tap disc blur, sampling the scene colour and depth
+  textures with cached descriptor sets and 28-byte push constants.
 - **Swapchain and presentation**: the window layer creates the SDL Vulkan
   surface and hands it to the backend (`GetNativeInstance`/`AttachSurface`);
   the backend owns the swapchain (format fallback R8G8B8A8 -> B8G8R8A8 ->
@@ -110,6 +121,5 @@ Khronos validation layer.
 ## Not implemented yet (documented gaps)
 
 - Texture stages 1-7, texgen, border colour, wireframe/point fill,
-  depth-of-field, two-sided stencil, separate alpha blend.
-- Render-target switching (`BindRenderTarget`/`BindDepthStencil` are no-ops);
-  depth textures are created but not sampled.
+  two-sided stencil, separate alpha blend.
+- Depth clears are D32 only (no stencil aspect); stencil clears are ignored.
