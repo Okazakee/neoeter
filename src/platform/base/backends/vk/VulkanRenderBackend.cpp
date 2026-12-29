@@ -2791,9 +2791,13 @@ namespace eterbase
 			// Raw bottom-up rows, like glReadPixels (GL) and the GLES backend:
 			// row 0 is the bottom of the frame. Callers that want top-down rows
 			// (PNG writers, the client's WriteFrameToFile) flip them.
+			// The presenting path draws through a negative-height viewport, so its
+			// image stores the frame top-down; reverse the rows there.
+			const bool flipRows = m_impl->presenting;
 			for (uint32_t row = 0; row < height; ++row)
 			{
-				const uint8_t* src = pixels + (size_t)row * width * 4;
+				const uint32_t srcRow = flipRows ? (height - 1 - row) : row;
+				const uint8_t* src = pixels + (size_t)srcRow * width * 4;
 				uint32_t* dst = outArgb + (size_t)row * width;
 				for (uint32_t col = 0; col < width; ++col)
 				{
