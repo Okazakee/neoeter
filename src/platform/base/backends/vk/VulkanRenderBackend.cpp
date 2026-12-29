@@ -54,6 +54,19 @@ namespace eterbase
 				b = Expand5(c & 0x1F);
 			}
 
+			// Mesa's S3TC decode uses 8-bit fixed interpolation weights:
+			// palette = ((256 - w) * c0 + w * c1) >> 8, with
+			// w = floor(k * 255 / den). Reproducing the same integer table
+			// makes the VK CPU decode byte-identical to GL/GLES.
+			inline uint8_t BlendBc(uint8_t c0, uint8_t c1, uint32_t w)
+			{
+				return (uint8_t)(((256u - w) * c0 + w * c1) >> 8);
+			}
+			inline uint32_t BcWeight(uint32_t k, uint32_t den)
+			{
+				return (k * 255u) / den;
+			}
+
 			// Decodes one 4x4 BC1 colour block into 16 RGBA pixels.
 			inline void DecodeBc1Colour(const uint8_t* block, uint8_t out[16][4], bool allowAlpha)
 			{
@@ -69,20 +82,23 @@ namespace eterbase
 				palette[1][0] = r1; palette[1][1] = g1; palette[1][2] = b1; palette[1][3] = 255;
 				if (c0 > c1 || !allowAlpha)
 				{
-					palette[2][0] = (uint8_t)((2 * r0 + r1) / 3);
-					palette[2][1] = (uint8_t)((2 * g0 + g1) / 3);
-					palette[2][2] = (uint8_t)((2 * b0 + b1) / 3);
+					const uint32_t w2 = BcWeight(1, 3);
+					const uint32_t w3 = BcWeight(2, 3);
+					palette[2][0] = BlendBc(r0, r1, w2);
+					palette[2][1] = BlendBc(g0, g1, w2);
+					palette[2][2] = BlendBc(b0, b1, w2);
 					palette[2][3] = 255;
-					palette[3][0] = (uint8_t)((r0 + 2 * r1) / 3);
-					palette[3][1] = (uint8_t)((g0 + 2 * g1) / 3);
-					palette[3][2] = (uint8_t)((b0 + 2 * b1) / 3);
+					palette[3][0] = BlendBc(r0, r1, w3);
+					palette[3][1] = BlendBc(g0, g1, w3);
+					palette[3][2] = BlendBc(b0, b1, w3);
 					palette[3][3] = 255;
 				}
 				else
 				{
-					palette[2][0] = (uint8_t)((r0 + r1) / 2);
-					palette[2][1] = (uint8_t)((g0 + g1) / 2);
-					palette[2][2] = (uint8_t)((b0 + b1) / 2);
+					// BC1 punch-through: average rounds up, index 3 transparent.
+					palette[2][0] = (uint8_t)((r0 + r1 + 1) >> 1);
+					palette[2][1] = (uint8_t)((g0 + g1 + 1) >> 1);
+					palette[2][2] = (uint8_t)((b0 + b1 + 1) >> 1);
 					palette[2][3] = 255;
 					palette[3][0] = 0; palette[3][1] = 0; palette[3][2] = 0; palette[3][3] = 0;
 				}
@@ -116,13 +132,13 @@ namespace eterbase
 				palette[1] = a1;
 				if (a0 > a1)
 				{
-					for (int i = 1; i <= 6; ++i)
-						palette[i + 1] = (uint8_t)(((7 - i) * a0 + i * a1) / 7);
+					for (uint32_t k = 1; k <= 6; ++k)
+						palette[k + 1] = BlendBc(a0, a1, BcWeight(k, 7));
 				}
 				else
 				{
-					for (int i = 1; i <= 4; ++i)
-						palette[i + 1] = (uint8_t)(((5 - i) * a0 + i * a1) / 5);
+					for (uint32_t k = 1; k <= 4; ++k)
+						palette[k + 1] = BlendBc(a0, a1, BcWeight(k, 5));
 					palette[6] = 0;
 					palette[7] = 255;
 				}
@@ -2634,8 +2650,8 @@ namespace eterbase
 					VkPhysicalDeviceProperties props{};
 					vkGetPhysicalDeviceProperties(m_impl->physicalDevice, &props);
 					m_impl->caps.maxTextureSize = props.limits.maxImageDimension2D;
-					m_impl->caps.dxt1 = false;
-					m_impl->caps.dxt5 = false;
+					m_impl->caps.dxt1 = true;
+					m_impl->caps.dxt5 = true;
 					m_impl->caps.twoSidedStencil = false;
 					m_impl->caps.separateAlphaBlend = false;
 					m_impl->caps.fixedFunction = false;

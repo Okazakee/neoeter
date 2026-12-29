@@ -819,6 +819,146 @@ namespace
 		UnbindTexture(texture);
 	}
 
+	// G3.2: DXT1/DXT3/DXT5 decode parity. Synthetic blocks pin the endpoint
+	// expansion, the 4-colour rounding (Mesa uses 8-bit fixed weights), the
+	// 3-colour punch-through case, DXT3 explicit alpha and DXT5 alpha ramps in
+	// both modes.
+	void SceneTextureDxt345(Renderer& renderer)
+	{
+		Ortho(renderer);
+		// --- DXT1 16x16, four 4x4 blocks ---
+		// block0: 4-colour rounding (c0=FFFF, c1=F7DE)
+		// block1: 3-colour + transparent (c0=07E0 <= c1=F800)
+		// block2: 4-colour (c0=CE79, c1=3186)
+		// block3: 4-colour (c0=F800, c1=07E0)
+		std::vector<uint8_t> dxt1;
+		auto putDxt1 = [&](uint16_t c0, uint16_t c1, uint8_t bits0, uint8_t bits1,
+						   uint8_t bits2, uint8_t bits3) {
+			dxt1.push_back((uint8_t)(c0 & 0xFF)); dxt1.push_back((uint8_t)(c0 >> 8));
+			dxt1.push_back((uint8_t)(c1 & 0xFF)); dxt1.push_back((uint8_t)(c1 >> 8));
+			dxt1.push_back(bits0); dxt1.push_back(bits1); dxt1.push_back(bits2); dxt1.push_back(bits3);
+		};
+		putDxt1(0xFFFF, 0xF7DE, 0xE4, 0xE4, 0xE4, 0xE4);
+		putDxt1(0x07E0, 0xF800, 0xE4, 0xE4, 0xE4, 0xE4);
+		putDxt1(0xCE79, 0x3186, 0xE4, 0xE4, 0xE4, 0xE4);
+		putDxt1(0xF800, 0x07E0, 0xE4, 0xE4, 0xE4, 0xE4);
+		LPDIRECT3DTEXTURE9 tex1 = CreateTextureRaw(renderer.Device(), 8, 8, 1, D3DFMT_DXT1,
+												   dxt1.data(), dxt1.size());
+		TEST_ASSERT(tex1 != nullptr);
+		BindTexture(tex1);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(2.0f, 10.0f, 52.0f, 60.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255),
+								   1.0f, 1.0f));
+		UnbindTexture(tex1);
+
+		// --- DXT3 8x8: nibble alpha ramp 0..15 and reversed ---
+		std::vector<uint8_t> dxt3;
+		auto putDxt3 = [&](bool reverse) {
+			for (int i = 0; i < 8; ++i)
+			{
+				const int lo = reverse ? (15 - i * 2) : (i * 2);
+				const int hi = reverse ? (14 - i * 2) : (i * 2 + 1);
+				dxt3.push_back((uint8_t)((lo & 0xF) | ((hi & 0xF) << 4)));
+			}
+			const uint16_t c0 = 0xF800, c1 = 0x0000;
+			const uint8_t colour[8] = {(uint8_t)(c0 & 0xFF), (uint8_t)(c0 >> 8),
+				(uint8_t)(c1 & 0xFF), (uint8_t)(c1 >> 8), 0xE4, 0xE4, 0xE4, 0xE4};
+			dxt3.insert(dxt3.end(), colour, colour + 8);
+		};
+		putDxt3(false);
+		putDxt3(true);
+		putDxt3(true);
+		putDxt3(false);
+		LPDIRECT3DTEXTURE9 tex3 = CreateTextureRaw(renderer.Device(), 8, 8, 1, D3DFMT_DXT3,
+												   dxt3.data(), dxt3.size());
+		TEST_ASSERT(tex3 != nullptr);
+		BindTexture(tex3);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(56.0f, 10.0f, 106.0f, 60.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255),
+								   1.0f, 1.0f));
+		UnbindTexture(tex3);
+
+		// --- DXT5 8x8: alpha ramp in both modes ---
+		std::vector<uint8_t> dxt5;
+		auto putDxt5 = [&](uint8_t a0, uint8_t a1) {
+			dxt5.push_back(a0); dxt5.push_back(a1);
+			uint64_t bits = 0;
+			for (int i = 0; i < 16; ++i)
+				bits |= (uint64_t)(i & 7) << (3 * i);
+			for (int i = 0; i < 6; ++i)
+				dxt5.push_back((uint8_t)((bits >> (8 * i)) & 0xFF));
+			const uint16_t c0 = 0x07E0, c1 = 0x0000;
+			const uint8_t colour[8] = {(uint8_t)(c0 & 0xFF), (uint8_t)(c0 >> 8),
+				(uint8_t)(c1 & 0xFF), (uint8_t)(c1 >> 8), 0x00, 0x00, 0x00, 0x00};
+			dxt5.insert(dxt5.end(), colour, colour + 8);
+		};
+		putDxt5(200, 10);
+		putDxt5(10, 200);
+		putDxt5(10, 200);
+		putDxt5(200, 10);
+		LPDIRECT3DTEXTURE9 tex5 = CreateTextureRaw(renderer.Device(), 8, 8, 1, D3DFMT_DXT5,
+												   dxt5.data(), dxt5.size());
+		TEST_ASSERT(tex5 != nullptr);
+		BindTexture(tex5);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(110.0f, 10.0f, 160.0f, 60.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255),
+								   1.0f, 1.0f));
+		UnbindTexture(tex5);
+	}
+
+	bool VerifyTextureDxt345(const render::Image& image)
+	{
+		bool ok = true;
+		// DXT1 block0 (4-colour rounding): white / 247,251,247 / 252,253,252 / 249,252,249
+		ok &= ProbePixelBytes(image, "dxt345/dxt1_b0_p0", 4, 12, 255, 255, 255, 255, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt1_b0_p1", 10, 12, 247, 251, 247, 255, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt1_b0_p2", 17, 12, 252, 253, 252, 255, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt1_b0_p3", 23, 12, 249, 252, 249, 255, 0);
+		// DXT1 block1 (3-colour + transparent): green / red / 128,128,0 / 0,0,0,0
+		ok &= ProbePixelBytes(image, "dxt345/dxt1_b1_p0", 29, 12, 0, 255, 0, 255, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt1_b1_p1", 35, 12, 255, 0, 0, 255, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt1_b1_p2", 42, 12, 128, 128, 0, 255, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt1_b1_p3", 48, 12, 0, 0, 0, 0, 0);
+		// DXT1 block2: 206,207,206 / 49,48,49 / 153,154,153 / 101,101,101
+		ok &= ProbePixelBytes(image, "dxt345/dxt1_b2_p0", 4, 37, 206, 207, 206, 255, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt1_b2_p1", 10, 37, 49, 48, 49, 255, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt1_b2_p2", 17, 37, 153, 154, 153, 255, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt1_b2_p3", 23, 37, 101, 101, 101, 255, 0);
+		// DXT3 alpha nibbles across row0: 0,17,34,51 (colour palette 0..3:
+		// red, black, 170,0,0, 85,0,0) then reversed block 255,238,...
+		ok &= ProbePixelBytes(image, "dxt345/dxt3_a0", 59, 13, 255, 0, 0, 0, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt3_a1", 65, 13, 0, 0, 0, 17, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt3_a2", 71, 13, 170, 0, 0, 34, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt3_a3", 77, 13, 85, 0, 0, 51, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt3_b0", 84, 13, 255, 0, 0, 255, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt3_b1", 90, 13, 0, 0, 0, 238, 0);
+		// DXT5 block0 (a0=200 > a1=10): palette 200,10,173,146,119,92,64,38
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b0_0", 113, 13, 0, 255, 0, 200, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b0_1", 119, 13, 0, 255, 0, 10, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b0_2", 125, 13, 0, 255, 0, 173, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b0_3", 131, 13, 0, 255, 0, 146, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b0_4", 113, 19, 0, 255, 0, 119, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b0_5", 119, 19, 0, 255, 0, 92, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b0_6", 125, 19, 0, 255, 0, 64, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b0_7", 131, 19, 0, 255, 0, 38, 0);
+		// DXT5 block1 (a0=10 <= a1=200): 10,200,47,85,123,161,0,255
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b1_0", 138, 13, 0, 255, 0, 10, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b1_1", 144, 13, 0, 255, 0, 200, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b1_2", 150, 13, 0, 255, 0, 47, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b1_3", 156, 13, 0, 255, 0, 85, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b1_4", 138, 19, 0, 255, 0, 123, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b1_5", 144, 19, 0, 255, 0, 161, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b1_6", 150, 19, 0, 255, 0, 0, 0);
+		ok &= ProbePixelBytes(image, "dxt345/dxt5_b1_7", 156, 19, 0, 255, 0, 255, 0);
+		return ok;
+	}
+
 	// G3.1: D3DTADDRESS_BORDER with the border colour (white and an ARGB
 	// colour) outside the [0,1] texture coordinate range. The texture is a
 	// solid interior colour so any clamp-to-edge fallback is visible.
@@ -1878,6 +2018,7 @@ namespace
 		{"texture_linear", SceneTextureLinear},
 		{"texture_16bit", SceneTexture16Bit},
 		{"texture_dxt1", SceneTextureDxt1},
+		{"texture_dxt345", SceneTextureDxt345, VerifyTextureDxt345},
 		{"texture_border", SceneTextureBorder, VerifyTextureBorder},
 		{"texture_mip", SceneTextureMip},
 		{"incremental_state", SceneIncrementalState},
