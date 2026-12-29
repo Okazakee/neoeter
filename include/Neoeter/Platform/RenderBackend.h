@@ -29,6 +29,13 @@ struct RenderCaps
 		bool twoSidedStencil;
 		bool separateAlphaBlend;
 		bool fixedFunction;
+		// D3DFILL_WIREFRAME / D3DFILL_POINT polygon fill. False on backends whose
+		// API has no polygon mode (OpenGL ES) or where the device feature is
+		// absent (Vulkan fillModeNonSolid); those backends log the ignored state
+		// once and draw solid. Per-vertex point size (D3DFVF_PSIZE) is not
+		// expressible in any fixed-function path here and is skipped in the
+		// vertex layouts (no client draw uses it): documented API exception.
+		bool fillModeNonSolid;
 };
 
 // Opaque backend-owned resource name. Vulkan handles are not integers, so the

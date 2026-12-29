@@ -380,6 +380,9 @@ void main()
 
 	// GL fixed-function fog uses the eye-space depth as the fog coordinate.
 	vFogCoord = -viewPos.z;
+	// Point lists and polygon-point fill rasterize with an explicit size; the
+	// vertex shader must write it (unwritten gl_PointSize is undefined).
+	gl_PointSize = 1.0;
 }
 )GLSL";
 
@@ -677,6 +680,9 @@ void main()
 			m_caps.separateAlphaBlend = false;
 			// Shader-based emulation: the fixed-function stage is not the driver's.
 			m_caps.fixedFunction = false;
+			// OpenGL ES 3.0 has no polygon mode: D3DFILL_WIREFRAME / D3DFILL_POINT
+			// cannot be expressed (logged once in ApplyState, drawn solid).
+			m_caps.fillModeNonSolid = false;
 		}
 
 		bool GLESRenderBackend::EnsureProgram()
@@ -1468,6 +1474,18 @@ void main()
 				glEnable(GL_CULL_FACE);
 				glFrontFace(flipY ? GL_CCW : GL_CW);
 				glCullFace((state.cullMode == D3DCULL_CW) ? GL_FRONT : GL_BACK);
+			}
+
+			// Fill mode. OpenGL ES has no polygon mode: the state is accepted by
+			// the D3D9 façade but cannot be applied, so say so once instead of
+			// silently drawing solid (documented API exception; caps
+			// fillModeNonSolid=false).
+			if (state.fillMode != D3DFILL_SOLID && !m_fillModeWarned)
+			{
+				m_fillModeWarned = true;
+				std::fprintf(stderr,
+							 "[GLES] D3DFILL_%s unsupported (no polygon mode in OpenGL ES); drawing solid\n",
+							 state.fillMode == D3DFILL_WIREFRAME ? "WIREFRAME" : "POINT");
 			}
 
 			// Alpha test.

@@ -99,6 +99,7 @@ namespace eterbase
 				mutable bool m_borderClampWarned = false;
 				mutable bool m_mirrorClampSupported = false;
 				mutable bool m_mirrorClampWarned = false;
+				bool m_fillModeWarned = false;
 				uint32_t m_sampler0 = 0;
 				uint32_t m_sampler1 = 0;
 

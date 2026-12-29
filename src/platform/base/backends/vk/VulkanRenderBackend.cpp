@@ -496,6 +496,7 @@ namespace eterbase
 					uint32_t depthWrite;
 					uint32_t depthFunc;
 					uint32_t cullMode;
+					uint32_t fillMode;     // D3DFILL_SOLID / WIREFRAME / POINT
 					uint32_t topology;
 					uint32_t hasColor;
 					uint32_t hasTexCoord;
@@ -516,14 +517,14 @@ namespace eterbase
 					bool operator<(const PipelineKey& o) const
 					{
 						return std::tie(blendEnable, srcBlend, dstBlend, depthEnable, depthWrite, depthFunc,
-											cullMode, topology, hasColor, hasTexCoord, hasTexCoord1, hasNormal, posRHW,
-											targetFormat, flipWinding, alphaWrite, stride, colorOffset, texOffset,
-											texOffset1, normalOffset, colorFormat, hasDepth) <
+										cullMode, fillMode, topology, hasColor, hasTexCoord, hasTexCoord1, hasNormal, posRHW,
+										targetFormat, flipWinding, alphaWrite, stride, colorOffset, texOffset,
+										texOffset1, normalOffset, colorFormat, hasDepth) <
 							   std::tie(o.blendEnable, o.srcBlend, o.dstBlend, o.depthEnable, o.depthWrite,
-											o.depthFunc, o.cullMode, o.topology, o.hasColor, o.hasTexCoord,
-											o.hasTexCoord1, o.hasNormal, o.posRHW, o.targetFormat, o.flipWinding,
-											o.alphaWrite, o.stride, o.colorOffset, o.texOffset, o.texOffset1,
-											o.normalOffset, o.colorFormat, o.hasDepth);
+										o.depthFunc, o.cullMode, o.fillMode, o.topology, o.hasColor, o.hasTexCoord,
+										o.hasTexCoord1, o.hasNormal, o.posRHW, o.targetFormat, o.flipWinding,
+										o.alphaWrite, o.stride, o.colorOffset, o.texOffset, o.texOffset1,
+										o.normalOffset, o.colorFormat, o.hasDepth);
 					}
 					};
 
@@ -723,6 +724,9 @@ namespace eterbase
 				bool customBorderSupported = false;
 				bool mirrorClampSupported = false;
 				bool mirrorClampWarned = false;
+				// VkPhysicalDeviceFeatures::fillModeNonSolid: polygon mode LINE/POINT.
+				bool fillModeNonSolid = false;
+				bool fillModeWarned = false;
 				VkShaderModule vertModule = VK_NULL_HANDLE;
 				VkShaderModule fragModule = VK_NULL_HANDLE;
 
@@ -2027,6 +2031,24 @@ namespace eterbase
 					VkPipelineRasterizationStateCreateInfo raster{};
 					raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
 					raster.polygonMode = VK_POLYGON_MODE_FILL;
+					if (key.fillMode == D3DFILL_WIREFRAME || key.fillMode == D3DFILL_POINT)
+					{
+						if (fillModeNonSolid)
+						{
+							raster.polygonMode = (key.fillMode == D3DFILL_WIREFRAME)
+													 ? VK_POLYGON_MODE_LINE
+													 : VK_POLYGON_MODE_POINT;
+						}
+						else if (!fillModeWarned)
+						{
+							// Documented limit: a device without fillModeNonSolid has no
+							// polygon line/point mode; say so once instead of silently
+							// drawing solid (caps.fillModeNonSolid is false).
+							fillModeWarned = true;
+							std::fprintf(stderr,
+										 "[VK] fillModeNonSolid unavailable; D3DFILL_WIREFRAME/POINT draw solid\n");
+						}
+					}
 					raster.cullMode = (key.cullMode == D3DCULL_NONE)
 										  ? VK_CULL_MODE_NONE
 										  : ((key.cullMode == D3DCULL_CW) ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_BACK_BIT);
@@ -2206,6 +2228,7 @@ namespace eterbase
 					// Custom border colour: lets a sampler return D3D9's
 					// D3DTADDRESS_BORDER colour without shader emulation.
 					customBorderSupported = false;
+					fillModeNonSolid = false;
 					VkPhysicalDeviceCustomBorderColorFeaturesEXT customBorderFeature{};
 					customBorderFeature.sType =
 						VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
@@ -2231,19 +2254,29 @@ namespace eterbase
 					mirrorClampSupported = hasMirrorClamp;
 					if (hasMirrorClamp)
 						deviceExtensions.push_back(VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME);
+					vkGetPhysicalDeviceFeatures2(physicalDevice, &availableFeatures);
+					fillModeNonSolid = availableFeatures.features.fillModeNonSolid == VK_TRUE;
 					if (hasCustomBorder)
-					{
-						vkGetPhysicalDeviceFeatures2(physicalDevice, &availableFeatures);
 						customBorderSupported = customBorderFeature.customBorderColors == VK_TRUE;
-					}
 					if (customBorderSupported)
-					{
 						deviceExtensions.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
-						deviceInfo.pNext = &availableFeatures;
+					if (customBorderSupported || fillModeNonSolid)
+					{
+						// Chain only structures whose features/extensions are enabled.
 						availableFeatures.features = VkPhysicalDeviceFeatures{};
-						customBorderFeature.customBorderColors = VK_TRUE;
-						customBorderFeature.customBorderColorWithoutFormat =
-							customBorderFeature.customBorderColorWithoutFormat ? VK_TRUE : VK_FALSE;
+						availableFeatures.features.fillModeNonSolid = fillModeNonSolid ? VK_TRUE : VK_FALSE;
+						if (customBorderSupported)
+						{
+							customBorderFeature.customBorderColors = VK_TRUE;
+							customBorderFeature.customBorderColorWithoutFormat =
+								customBorderFeature.customBorderColorWithoutFormat ? VK_TRUE : VK_FALSE;
+							availableFeatures.pNext = &customBorderFeature;
+						}
+						else
+						{
+							availableFeatures.pNext = nullptr;
+						}
+						deviceInfo.pNext = &availableFeatures;
 					}
 					deviceInfo.enabledExtensionCount = (uint32_t)deviceExtensions.size();
 					deviceInfo.ppEnabledExtensionNames =
@@ -2704,6 +2737,7 @@ namespace eterbase
 					m_impl->caps.twoSidedStencil = false;
 					m_impl->caps.separateAlphaBlend = false;
 					m_impl->caps.fixedFunction = false;
+					m_impl->caps.fillModeNonSolid = m_impl->fillModeNonSolid;
 				}
 			}
 			return m_impl->caps;
@@ -3675,6 +3709,7 @@ namespace eterbase
 			key.depthWrite = (state.zWriteEnable && m_impl->curHasDepth) ? 1 : 0;
 			key.depthFunc = state.zFunc;
 			key.cullMode = state.cullMode;
+			key.fillMode = state.fillMode;
 			// Winding: the front-face definition has to follow the number of y mirrors
 			// in effect. The projection mirrors y only for offscreen render targets
 			// (a presented target keeps the projection as handed in, so the negative

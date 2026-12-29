@@ -60,6 +60,14 @@
 namespace
 {
 
+#if defined(OPENMT2_RENDERER_VK)
+	constexpr const char* kRendererTag = "VK";
+#elif defined(OPENMT2_RENDERER_GLES)
+	constexpr const char* kRendererTag = "GLES";
+#else
+	constexpr const char* kRendererTag = "GL";
+#endif
+
 	constexpr int kWidth = 160;
 	constexpr int kHeight = 120;
 	constexpr uint32_t kBackground = 0xFF101820;
@@ -221,6 +229,41 @@ namespace
 	{
 		return ProbePixel(image, label, x, y, r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f,
 						  tolerance);
+	}
+
+	// P1-4 raster probes: count pixels matching an RGB colour, or differing
+	// from one, inside a rectangle. Used by the fill/point/line/clip fixtures
+	// where the exact edge pixel pattern is driver-defined but coverage is not.
+	int CountPixelsNear(const render::Image& image, int x0, int y0, int x1, int y1,
+						int r, int g, int b, int tolerance)
+	{
+		int count = 0;
+		for (int y = std::max(0, y0); y < std::min(image.height, y1); ++y)
+			for (int x = std::max(0, x0); x < std::min(image.width, x1); ++x)
+			{
+				const uint8_t* p = &image.rgba[((size_t)y * image.width + x) * 4];
+				if (std::abs((int)p[0] - r) <= tolerance &&
+					std::abs((int)p[1] - g) <= tolerance &&
+					std::abs((int)p[2] - b) <= tolerance)
+					++count;
+			}
+		return count;
+	}
+
+	int CountPixelsDifferent(const render::Image& image, int x0, int y0, int x1, int y1,
+							 int r, int g, int b, int tolerance)
+	{
+		int count = 0;
+		for (int y = std::max(0, y0); y < std::min(image.height, y1); ++y)
+			for (int x = std::max(0, x0); x < std::min(image.width, x1); ++x)
+			{
+				const uint8_t* p = &image.rgba[((size_t)y * image.width + x) * 4];
+				if (std::abs((int)p[0] - r) > tolerance ||
+					std::abs((int)p[1] - g) > tolerance ||
+					std::abs((int)p[2] - b) > tolerance)
+					++count;
+			}
+		return count;
 	}
 
 	// ---------------------------------------------------------------------------
@@ -2358,11 +2401,186 @@ namespace
 		return ok;
 	}
 
+	// ---------------------------------------------------------------------------
+	// P1-4 G4.1: fill mode (wireframe / point) and point / line primitives
+	// ---------------------------------------------------------------------------
+
+	// D3DRS_FILLMODE = WIREFRAME on a triangle, then SOLID for the small
+	// triangle below it: wireframe must draw edges only, solid must still fill
+	// (fill mode is restored, not latched).
+	void SceneFillWireframe(Renderer& renderer)
+	{
+		Ortho(renderer);
+		STATEMANAGER.SetRenderState(D3DRS_FILLMODE, D3DFILL_WIREFRAME);
+		std::vector<Vertex> tri = {
+			{30.0f, 20.0f, -0.5f, D3DCOLOR_ARGB(255, 240, 200, 60), 0.0f, 0.0f},
+			{130.0f, 20.0f, -0.5f, D3DCOLOR_ARGB(255, 60, 220, 120), 0.0f, 0.0f},
+			{80.0f, 100.0f, -0.5f, D3DCOLOR_ARGB(255, 80, 120, 240), 0.0f, 0.0f},
+		};
+		renderer.Draw(D3DPT_TRIANGLELIST, 1, tri);
+		STATEMANAGER.SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
+		renderer.Draw(D3DPT_TRIANGLELIST, 1, {
+			{80.0f, 104.0f, -0.5f, D3DCOLOR_ARGB(255, 200, 40, 40), 0.0f, 0.0f},
+			{120.0f, 104.0f, -0.5f, D3DCOLOR_ARGB(255, 200, 40, 40), 0.0f, 0.0f},
+			{100.0f, 118.0f, -0.5f, D3DCOLOR_ARGB(255, 200, 40, 40), 0.0f, 0.0f},
+		});
+	}
+
+	bool VerifyFillWireframe(const render::Image& image)
+	{
+		bool ok = true;
+		// Triangle interior (around the centroid) stays background.
+		const int bgInterior = CountPixelsDifferent(image, 70, 45, 90, 65,
+													(int)((kBackground >> 16) & 0xFF),
+													(int)((kBackground >> 8) & 0xFF),
+													(int)(kBackground & 0xFF), 6);
+		// Edges are drawn: the top edge spans x=30..130 at y=20.
+		const int topEdge = CountPixelsDifferent(image, 32, 19, 128, 22,
+												 (int)((kBackground >> 16) & 0xFF),
+												 (int)((kBackground >> 8) & 0xFF),
+												 (int)(kBackground & 0xFF), 6);
+		// The SOLID triangle below is still filled (red at its centre).
+		const int solid = CountPixelsNear(image, 95, 108, 106, 114, 200, 40, 40, 6);
+		std::printf("[info] fill_wireframe interior=%d top_edge=%d solid=%d\n", bgInterior, topEdge, solid);
+		if (std::strcmp(kRendererTag, "GLES") == 0)
+		{
+			// Documented API limit: OpenGL ES has no polygon mode, the state is
+			// logged and drawn solid. The 20x20 interior rect is fully filled.
+			ok &= bgInterior == 400;
+		}
+		else
+		{
+			ok &= bgInterior == 0;
+			ok &= topEdge >= 60;
+		}
+		ok &= solid >= 20;
+		return ok;
+	}
+
+	// D3DRS_FILLMODE = POINT: polygon fill rasterizes the triangle vertices as
+	// single-pixel points; the interior stays background.
+	void SceneFillPoint(Renderer& renderer)
+	{
+		Ortho(renderer);
+		STATEMANAGER.SetRenderState(D3DRS_FILLMODE, D3DFILL_POINT);
+		std::vector<Vertex> tri = {
+			{30.0f, 30.0f, -0.5f, D3DCOLOR_ARGB(255, 250, 80, 80), 0.0f, 0.0f},
+			{130.0f, 30.0f, -0.5f, D3DCOLOR_ARGB(255, 80, 250, 80), 0.0f, 0.0f},
+			{80.0f, 100.0f, -0.5f, D3DCOLOR_ARGB(255, 80, 80, 250), 0.0f, 0.0f},
+		};
+		renderer.Draw(D3DPT_TRIANGLELIST, 1, tri);
+		STATEMANAGER.SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
+	}
+
+	bool VerifyFillPoint(const render::Image& image)
+	{
+		bool ok = true;
+		const int interior = CountPixelsDifferent(image, 60, 50, 100, 70,
+												  (int)((kBackground >> 16) & 0xFF),
+												  (int)((kBackground >> 8) & 0xFF),
+												  (int)(kBackground & 0xFF), 6);
+		const int total = CountPixelsDifferent(image, 0, 0, kWidth, kHeight,
+											   (int)((kBackground >> 16) & 0xFF),
+											   (int)((kBackground >> 8) & 0xFF),
+											   (int)(kBackground & 0xFF), 6);
+		std::printf("[info] fill_point interior=%d total=%d\n", interior, total);
+		if (std::strcmp(kRendererTag, "GLES") == 0)
+		{
+			// Documented API limit: no polygon mode, drawn solid (full triangle
+			// interior + edges = 3450 pixels).
+			ok &= interior == 800;
+			ok &= total > 1000;
+		}
+		else
+		{
+			ok &= interior == 0;
+			ok &= total >= 3 && total <= 16;
+		}
+		return ok;
+	}
+
+	// D3DPT_POINTLIST: each vertex is a one-pixel point (gl_PointSize 1).
+	void ScenePointList(Renderer& renderer)
+	{
+		Ortho(renderer);
+		std::vector<Vertex> points = {
+			{20.0f, 20.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 60, 60), 0.0f, 0.0f},
+			{80.0f, 60.0f, -0.5f, D3DCOLOR_ARGB(255, 60, 255, 60), 0.0f, 0.0f},
+			{140.0f, 100.0f, -0.5f, D3DCOLOR_ARGB(255, 60, 60, 255), 0.0f, 0.0f},
+		};
+		renderer.Draw(D3DPT_POINTLIST, 3, points);
+	}
+
+	bool VerifyPointList(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "pointlist/red", 20, 20, 255, 60, 60, 255, 8);
+		ok &= ProbePixelBytes(image, "pointlist/green", 80, 60, 60, 255, 60, 255, 8);
+		ok &= ProbePixelBytes(image, "pointlist/blue", 140, 100, 60, 60, 255, 255, 8);
+		const int total = CountPixelsDifferent(image, 0, 0, kWidth, kHeight,
+											   (int)((kBackground >> 16) & 0xFF),
+											   (int)((kBackground >> 8) & 0xFF),
+											   (int)(kBackground & 0xFF), 6);
+		std::printf("[info] point_list drawn=%d\n", total);
+		ok &= total == 3;
+		return ok;
+	}
+
+	// D3DPT_LINELIST: two diagonal lines, vertex colours interpolated.
+	void SceneLineList(Renderer& renderer)
+	{
+		Ortho(renderer);
+		std::vector<Vertex> lines = {
+			{20.0f, 20.0f, -0.5f, D3DCOLOR_ARGB(255, 240, 200, 60), 0.0f, 0.0f},
+			{140.0f, 100.0f, -0.5f, D3DCOLOR_ARGB(255, 60, 220, 120), 0.0f, 0.0f},
+			{140.0f, 20.0f, -0.5f, D3DCOLOR_ARGB(255, 80, 120, 240), 0.0f, 0.0f},
+			{20.0f, 100.0f, -0.5f, D3DCOLOR_ARGB(255, 200, 80, 200), 0.0f, 0.0f},
+		};
+		renderer.Draw(D3DPT_LINELIST, 2, lines);
+	}
+
+	bool VerifyLineList(const render::Image& image)
+	{
+		bool ok = true;
+		const int bgR = (int)((kBackground >> 16) & 0xFF);
+		const int bgG = (int)((kBackground >> 8) & 0xFF);
+		const int bgB = (int)(kBackground & 0xFF);
+		const int drawn = CountPixelsDifferent(image, 0, 0, kWidth, kHeight, bgR, bgG, bgB, 6);
+		// Line coverage is implementation-defined by +/-1 pixel (GL diamond-exit
+		// vs Vulkan non-strict parallelogram lines), so probe small windows
+		// around the expected lines rather than single pixels.
+		auto windowHas = [&](int x0, int y0, int x1, int y1, int minR, int minG, int minB) {
+			for (int y = y0; y <= y1; ++y)
+				for (int x = x0; x <= x1; ++x)
+				{
+					const uint8_t* p = &image.rgba[((size_t)y * image.width + x) * 4];
+					if (p[0] >= minR && p[1] >= minG && p[2] >= minB)
+						return true;
+				}
+			return false;
+		};
+		const bool midA = windowHas(57, 44, 63, 49, 120, 140, 0);   // line A mid: ~(180,206,80)
+		const bool midB = windowHas(97, 44, 103, 49, 0, 0, 150);    // line B mid: ~(120,107,226)
+		const bool startA = CountPixelsDifferent(image, 18, 18, 24, 24, bgR, bgG, bgB, 6) > 0;
+		const bool startB = CountPixelsDifferent(image, 136, 18, 143, 24, bgR, bgG, bgB, 6) > 0;
+		std::printf("[info] line_list drawn=%d midA=%d midB=%d startA=%d startB=%d\n",
+					drawn, (int)midA, (int)midB, (int)startA, (int)startB);
+		ok &= drawn >= 200 && drawn <= 500;
+		ok &= midA && midB && startA && startB;
+		return ok;
+	}
+
 	struct Scene
 	{
 			const char* name;
 			void (*draw)(Renderer&);
 			bool (*verify)(const render::Image&) = nullptr;
+			// Documented API limit: when the running backend tag matches, the
+			// backend cannot express the state (e.g. ES 3.0 has no polygon
+			// mode). The scene still runs and verify() pins the documented
+			// fallback; only the golden comparison is skipped, with a printed
+			// [EXC] line.
+			const char* apiLimit = nullptr;
 	};
 
 	const Scene kScenes[] = {
@@ -2411,6 +2629,10 @@ namespace
 		{"clear_before_viewport", SceneClearBeforeViewport, VerifyClearBeforeViewport},
 		{"dof_quad", SceneDofQuad, VerifyDofQuad},
 		{"dof_gradient", SceneDofGradient, VerifyDofGradient},
+		{"fill_wireframe", SceneFillWireframe, VerifyFillWireframe, "GLES"},
+		{"fill_point", SceneFillPoint, VerifyFillPoint, "GLES"},
+		{"point_list", ScenePointList, VerifyPointList},
+		{"line_list", SceneLineList, VerifyLineList},
 	};
 
 	// ---------------------------------------------------------------------------
@@ -2574,6 +2796,21 @@ int main(int argc, char** argv)
 
 		const std::string hash = render::FormatHash(render::PixelHash(image));
 		const bool probesOk = scene.verify ? scene.verify(image) : true;
+		const bool apiLimited = scene.apiLimit && std::strcmp(scene.apiLimit, kRendererTag) == 0;
+		if (apiLimited && !options.update)
+		{
+			// Documented backend API limit: no golden comparison, the probes
+			// pin the documented fallback and the exception is printed.
+			std::printf("[EXC] %-20s api-limit=%s raw=%s probes=%s\n", scene.name, kRendererTag,
+						hash.c_str(), probesOk ? "ok" : "FAIL");
+			if (!probesOk)
+				std::fprintf(stderr, "[FAIL] %s: documented-limit probes failed\n", scene.name);
+			if (probesOk)
+				++passed;
+			else
+				++failed;
+			continue;
+		}
 
 		if (options.update)
 		{

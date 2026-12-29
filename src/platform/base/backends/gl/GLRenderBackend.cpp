@@ -942,10 +942,14 @@ void main()
 			m_caps.maxTextureSize = static_cast<uint32_t>(maxTexture);
 			m_caps.dxt1 = s3tc;
 			m_caps.dxt5 = s3tc;
+			// Stencil and separate-alpha-blend state are not part of the seam
+			// (G4.2 truthfulness lands with the stencil capability work).
 			m_caps.twoSidedStencil = true;
 			m_caps.separateAlphaBlend = true;
 			// The GL backend is the fixed-function reference implementation.
 			m_caps.fixedFunction = true;
+			// glPolygonMode(GL_LINE/GL_POINT) is available in desktop GL.
+			m_caps.fillModeNonSolid = true;
 		}
 
 		GLRenderBackend::ResourceSlot* GLRenderBackend::Lookup(RenderHandle handle, ResourceKind kind)

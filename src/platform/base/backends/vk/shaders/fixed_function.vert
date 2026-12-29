@@ -156,4 +156,7 @@ void main()
 
 	// GL fixed-function fog uses the eye-space depth as the fog coordinate.
 	vFogCoord = -viewPos.z;
+	// Point lists and polygon-point fill rasterize with an explicit size; the
+	// vertex shader must write it (unwritten PointSize is undefined).
+	gl_PointSize = 1.0;
 }
