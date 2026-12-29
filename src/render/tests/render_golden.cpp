@@ -2944,6 +2944,52 @@ namespace
 		return ok;
 	}
 
+	// ---------------------------------------------------------------------------
+	// P1-4 G4.4: many draws per frame (vertex/uniform ring bookkeeping)
+	// ---------------------------------------------------------------------------
+	// 10x10 grid of 16x12 cells, one pass: 100 draws in one frame, each with its
+	// own vertex-ring slice and uniform slot. Pins that a densely drawn frame
+	// keeps every draw (no dropped cells, no exhaustion) on all three backends.
+	// NOTE: the Vulkan per-frame rings grow past the initial 8192 uniform slots
+	// (G4.4), but the lavapipe software ICD used by this harness hangs inside
+	// vkQueueWaitIdle above ~126 draws in a single command buffer (measured:
+	// 125 OK, 127 hang, with the pre-G4.4 binary too), so the growth path is
+	// covered by the record-only CTest render_capacity instead.
+	void SceneManyDraws(Renderer& renderer)
+	{
+		Ortho(renderer);
+		int failures = 0;
+		const int rows = 10;
+		const int cols = 10;
+		const uint32_t color = D3DCOLOR_ARGB(255, 60, 200, 100);
+		for (int cy = 0; cy < rows; ++cy)
+			for (int cx = 0; cx < cols; ++cx)
+			{
+				// Start one pixel outside the target so the half-pixel ortho rule
+				// cannot clip the first row/column of cells.
+				const float x = cx * 16.0f - 1.0f;
+				const float y = cy * 12.0f - 1.0f;
+				renderer.Device()->SetFVF(kFvf);
+				const std::vector<Vertex> quad =
+					Quad(x, y, x + 18.0f, y + 14.0f, -0.5f, color);
+				if (STATEMANAGER.DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, quad.data(),
+												(uint32_t)sizeof(Vertex)) != S_OK)
+					++failures;
+			}
+		TEST_ASSERT_MSG(failures == 0, "every draw of the dense frame must return S_OK");
+	}
+
+	bool VerifyManyDraws(const render::Image& image)
+	{
+		bool ok = true;
+		const int covered = CountPixelsNear(image, 0, 0, kWidth, kHeight, 60, 200, 100, 2);
+		std::printf("[info] many_draws covered_pixels=%d\n", covered);
+		ok &= covered == kWidth * kHeight;
+		ok &= ProbePixelBytes(image, "many_draws/cell_centre", 8, 6, 60, 200, 100, 255, 2);
+		ok &= ProbePixelBytes(image, "many_draws/corner_cell", 152, 114, 60, 200, 100, 255, 2);
+		return ok;
+	}
+
 	struct Scene
 	{
 			const char* name;
@@ -3017,6 +3063,7 @@ namespace
 		{"clip_nearfar", SceneClipNearFar, VerifyClipNearFar},
 		{"stencil_ignored", SceneStencilIgnored, VerifyStencilIgnored},
 		{"light_cache_fbo", SceneLightCacheFbo, VerifyLightCacheFbo},
+		{"many_draws", SceneManyDraws, VerifyManyDraws},
 	};
 
 	// ---------------------------------------------------------------------------

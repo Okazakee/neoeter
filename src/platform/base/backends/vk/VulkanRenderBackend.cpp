@@ -745,10 +745,22 @@ namespace eterbase
 				void* uboMapped = nullptr;
 				uint32_t uboStride = 0;
 				uint32_t uboUsed = 0;
+				uint32_t uboSlots = kMaxUboSlots;
 				VkBuffer vbo = VK_NULL_HANDLE;
 				VkDeviceMemory vboMemory = VK_NULL_HANDLE;
 				void* vboMapped = nullptr;
 				uint32_t vboUsed = 0;
+				uint32_t vboCapacity = kVboBytes;
+
+				// Per-frame ring buffers that were replaced by growth: kept alive
+				// until the recorded command buffer has been submitted and waited
+				// (FlushPendingDestroy).
+				struct PendingBuffer
+				{
+						VkBuffer buffer = VK_NULL_HANDLE;
+						VkDeviceMemory memory = VK_NULL_HANDLE;
+				};
+				std::vector<PendingBuffer> pendingBuffers;
 
 				// Dummy white texture for untextured draws.
 				ResourceSlot dummyTexture;
@@ -933,6 +945,58 @@ namespace eterbase
 									 (int)result, (int)waitResult);
 						return false;
 					}
+					return true;
+				}
+
+				// Per-frame rings grow instead of dropping draws when a frame
+				// exceeds the initial 8192 uniform slots / 64 MiB vertex ring
+				// (G4.4). The replaced buffer stays alive in pendingBuffers until
+				// the recorded command buffer is submitted and the queue is idle.
+				bool GrowUbo()
+				{
+					const uint32_t newSlots = uboSlots < (1u << 22) ? uboSlots * 2 : uboSlots + (1u << 20);
+					VkBuffer buffer = VK_NULL_HANDLE;
+					VkDeviceMemory memory = VK_NULL_HANDLE;
+					void* mapped = nullptr;
+					if (!CreateBuffer((VkDeviceSize)uboStride * newSlots, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+									  buffer, memory, &mapped))
+					{
+						std::fprintf(stderr, "[VK] failed to grow the uniform ring to %u slots\n", newSlots);
+						return false;
+					}
+					pendingBuffers.push_back({ubo, uboMemory});
+					std::fprintf(stderr, "[VK] uniform ring grown: %u -> %u slots\n", uboSlots, newSlots);
+					ubo = buffer;
+					uboMemory = memory;
+					uboMapped = mapped;
+					uboSlots = newSlots;
+					// Cached set-0 descriptors embed the old uniform buffer: drop
+					// them so later draws allocate sets bound to the new buffer.
+					textureSets.clear();
+					return true;
+				}
+
+				bool GrowVbo(uint32_t neededBytes)
+				{
+					uint32_t newCapacity = vboCapacity ? vboCapacity : kVboBytes;
+					while (newCapacity < neededBytes)
+						newCapacity *= 2;
+					VkBuffer buffer = VK_NULL_HANDLE;
+					VkDeviceMemory memory = VK_NULL_HANDLE;
+					void* mapped = nullptr;
+					if (!CreateBuffer(newCapacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+									  buffer, memory, &mapped))
+					{
+						std::fprintf(stderr, "[VK] failed to grow the vertex ring to %u bytes\n", newCapacity);
+						return false;
+					}
+					pendingBuffers.push_back({vbo, vboMemory});
+					std::fprintf(stderr, "[VK] vertex ring grown: %u -> %u bytes\n", vboCapacity, newCapacity);
+					vbo = buffer;
+					vboMemory = memory;
+					vboMapped = mapped;
+					vboCapacity = newCapacity;
+					vboUsed = 0;
 					return true;
 				}
 
@@ -2631,6 +2695,12 @@ namespace eterbase
 						if (item.memory) vkFreeMemory(device, item.memory, nullptr);
 					}
 					pendingDestroy.clear();
+					for (const PendingBuffer& item : pendingBuffers)
+					{
+						if (item.buffer) vkDestroyBuffer(device, item.buffer, nullptr);
+						if (item.memory) vkFreeMemory(device, item.memory, nullptr);
+					}
+					pendingBuffers.clear();
 					for (VkFramebuffer fb : pendingFramebuffers)
 						vkDestroyFramebuffer(device, fb, nullptr);
 					pendingFramebuffers.clear();
@@ -2834,18 +2904,22 @@ namespace eterbase
 			m_impl->DestroySlot(slot);
 		}
 
-		void VulkanRenderBackend::UploadTextureLevel(RenderHandle texture, uint32_t level, uint32_t format,
+		bool VulkanRenderBackend::UploadTextureLevel(RenderHandle texture, uint32_t level, uint32_t format,
 													 uint32_t width, uint32_t height, const void* data,
 													 size_t dataSize)
 		{
 			ResourceSlot* slot = m_impl->Lookup(texture, ResourceKind::Texture);
-			if (!slot || !data || dataSize == 0 || !m_impl->EnsureDevice()) return;
+			if (!slot || !data || dataSize == 0 || !m_impl->EnsureDevice())
+			{
+				std::fprintf(stderr, "[VK] texture upload rejected (invalid handle, empty data or no device)\n");
+				return false;
+			}
 
 			std::vector<uint8_t> rgba;
 			if (!ConvertTextureToRgba(format, width, height, data, dataSize, rgba))
 			{
 				std::fprintf(stderr, "[VK] unsupported texture format %u\n", (unsigned)format);
-				return;
+				return false;
 			}
 
 			TextureResource& tex = slot->texture;
@@ -2873,7 +2947,10 @@ namespace eterbase
 											 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
 											 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
 											 VK_IMAGE_ASPECT_COLOR_BIT, tex.image, tex.memory, tex.view))
-						return;
+					{
+						std::fprintf(stderr, "[VK] failed to create the texture image (%ux%u)\n", width, height);
+						return false;
+					}
 					tex.width = width;
 					tex.height = height;
 					tex.mipLevels = 1;
@@ -2885,7 +2962,7 @@ namespace eterbase
 				// new image (snapshot) and leaves the old view alive for the
 				// recorded commands.
 				if (!created && m_impl->cmdRecording)
-					return;
+					return true;
 				for (const auto& stored : tex.levels)
 				{
 					if (stored.level == 0)
@@ -2905,27 +2982,30 @@ namespace eterbase
 							tex.memory = VK_NULL_HANDLE;
 							tex.view = VK_NULL_HANDLE;
 							tex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
-							return;
+							std::fprintf(stderr, "[VK] texture upload command failed\n");
+							return false;
 						}
 						tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 						break;
 					}
 				}
 			}
+			return true;
 		}
 
-		void VulkanRenderBackend::FinalizeTexture(RenderHandle texture, uint32_t maxLevel)
+		bool VulkanRenderBackend::FinalizeTexture(RenderHandle texture, uint32_t maxLevel)
 		{
 			ResourceSlot* slot = m_impl->Lookup(texture, ResourceKind::Texture);
-			if (!slot) return;
+			if (!slot) return false;
 			TextureResource& tex = slot->texture;
 			const bool wantMips = maxLevel > 0;
 			if (!tex.image)
 			{
+				// Level 0 was never created (upload failure): the texture is unusable.
 				tex.hasMips = wantMips;
-				return;
+				return false;
 			}
-			if (!m_impl->EnsureDevice()) return;
+			if (!m_impl->EnsureDevice()) return false;
 			const uint32_t mipLevels = maxLevel + 1;
 			// A mid-frame unlock must not mutate an image that already-recorded
 			// draws reference: snapshot into a fresh image view (new viewEpoch)
@@ -2943,13 +3023,17 @@ namespace eterbase
 										 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
 										 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
 										 VK_IMAGE_ASPECT_COLOR_BIT, image, memory, view, mipLevels))
-					return;
+				{
+					std::fprintf(stderr, "[VK] failed to recreate the texture mip chain\n");
+					return false;
+				}
 				if (!m_impl->UploadLevelsToImage(image, VK_IMAGE_LAYOUT_UNDEFINED, tex.levels, mipLevels))
 				{
 					vkDestroyImageView(m_impl->device, view, nullptr);
 					vkDestroyImage(m_impl->device, image, nullptr);
 					vkFreeMemory(m_impl->device, memory, nullptr);
-					return;
+					std::fprintf(stderr, "[VK] failed to upload the texture mip chain\n");
+					return false;
 				}
 				// The old image may still be referenced by a recorded command buffer.
 				m_impl->DropFramebuffersForView(tex.view);
@@ -2961,20 +3045,21 @@ namespace eterbase
 				tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 				tex.viewEpoch += 1;
 				tex.hasMips = wantMips;
-				return;
+				return true;
 			}
 			tex.hasMips = wantMips;
 			if (!wantMips)
-				return;
+				return true;
 			// Same chain size: unlock may have overwritten lower mip levels, so
 			// reupload every stored level into the existing image (the old code
 			// returned early and kept stale lower mips).
 			if (!m_impl->UploadLevelsToImage(tex.image, tex.layout, tex.levels, mipLevels))
 			{
 				std::fprintf(stderr, "[VK] failed to reupload mip levels\n");
-				return;
+				return false;
 			}
 			tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			return true;
 		}
 
 		uintptr_t VulkanRenderBackend::GetNativeTexture(RenderHandle texture)
@@ -3121,10 +3206,18 @@ namespace eterbase
 			}
 		}
 
-		void VulkanRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
+		bool VulkanRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
 		{
-			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording()) return;
-			if (!m_impl->BeginRenderPassIfNeeded()) return;
+			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording())
+			{
+				std::fprintf(stderr, "[VK] Clear failed: device or command buffer unavailable\n");
+				return false;
+			}
+			if (!m_impl->BeginRenderPassIfNeeded())
+			{
+				std::fprintf(stderr, "[VK] Clear failed: no renderable target (render pass setup)\n");
+				return false;
+			}
 
 			VkClearAttachment attachments[2]{};
 			uint32_t count = 0;
@@ -3148,18 +3241,23 @@ namespace eterbase
 				attachments[count].clearValue.depthStencil.stencil = (uint32_t)stencil;
 				++count;
 			}
-			if (count == 0) return;
+			if (count == 0) return true;
 			VkClearRect rect{};
 			rect.rect.offset = {0, 0};
 			rect.rect.extent = {m_impl->curWidth, m_impl->curHeight};
 			rect.baseArrayLayer = 0;
 			rect.layerCount = 1;
 			vkCmdClearAttachments(m_impl->cmd, count, attachments, 1, &rect);
+			return true;
 		}
 
-		void VulkanRenderBackend::BeginFrame()
+		bool VulkanRenderBackend::BeginFrame()
 		{
-			if (!m_impl->EnsureDevice()) return;
+			if (!m_impl->EnsureDevice())
+			{
+				std::fprintf(stderr, "[VK] BeginFrame failed: no device\n");
+				return false;
+			}
 			// A previous frame may have been recorded without a Present (e.g. the
 			// device's initial Clear): close it so the command buffer is free.
 			if (m_impl->renderPassActive)
@@ -3205,7 +3303,7 @@ namespace eterbase
 			// Every frame starts on the default target (backbuffer/swapchain).
 			m_impl->targetKind = Impl::TargetKind::Default;
 			m_impl->targetDepth = Impl::DepthAttach::Default;
-			if (!m_impl->swapchain) return;
+			if (!m_impl->swapchain) return true;
 			// A window resize changes the surface's current extent: recreate the
 			// swapchain before acquiring, not only when acquire reports it.
 			if (!m_impl->swapchainDirty && m_impl->surface && m_impl->swapExtent.width && m_impl->swapExtent.height)
@@ -3216,8 +3314,16 @@ namespace eterbase
 					(caps.currentExtent.width != m_impl->swapExtent.width || caps.currentExtent.height != m_impl->swapExtent.height))
 					m_impl->swapchainDirty = true;
 			}
-			if (m_impl->swapchainDirty && !m_impl->RecreateSwapchain()) return;
-			if (!m_impl->EnsureRecording()) return;
+			if (m_impl->swapchainDirty && !m_impl->RecreateSwapchain())
+			{
+				std::fprintf(stderr, "[VK] BeginFrame failed: swapchain recreation failed\n");
+				return false;
+			}
+			if (!m_impl->EnsureRecording())
+			{
+				std::fprintf(stderr, "[VK] BeginFrame failed: command buffer unavailable\n");
+				return false;
+			}
 
 			uint32_t index = 0;
 			VkResult result = vkAcquireNextImageKHR(m_impl->device, m_impl->swapchain, UINT64_MAX,
@@ -3225,11 +3331,19 @@ namespace eterbase
 			if (result == VK_ERROR_OUT_OF_DATE_KHR)
 			{
 				m_impl->swapchainDirty = true;
-				if (!m_impl->RecreateSwapchain()) return;
+				if (!m_impl->RecreateSwapchain())
+				{
+					std::fprintf(stderr, "[VK] BeginFrame failed: swapchain recreation failed\n");
+					return false;
+				}
 				result = vkAcquireNextImageKHR(m_impl->device, m_impl->swapchain, UINT64_MAX,
 											   m_impl->imageAvailable, VK_NULL_HANDLE, &index);
 			}
-			if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) return;
+			if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+			{
+				std::fprintf(stderr, "[VK] BeginFrame failed: swapchain acquire %d\n", (int)result);
+				return false;
+			}
 
 			m_impl->swapImageIndex = index;
 			m_impl->swapAcquired = true;
@@ -3249,16 +3363,18 @@ namespace eterbase
 								  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
 								  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 								  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+			return true;
 		}
 
-		void VulkanRenderBackend::Present()
+		bool VulkanRenderBackend::Present()
 		{
-			if (!m_impl->EnsureDevice()) return;
+			if (!m_impl->EnsureDevice()) return false;
 			if (!m_impl->swapchain || !m_impl->swapAcquired)
 			{
+				// Headless/unattached target: nothing to present is not a failure.
 				if (m_impl->cmdRecording)
 					m_impl->EndRenderPassIfActive();
-				return;
+				return true;
 			}
 
 			m_impl->EndRenderPassIfActive();
@@ -3273,7 +3389,7 @@ namespace eterbase
 				if (vkEndCommandBuffer(m_impl->cmd) != VK_SUCCESS)
 				{
 					std::fprintf(stderr, "[VK] vkEndCommandBuffer failed\n");
-					return;
+					return false;
 				}
 				m_impl->cmdRecording = false;
 				VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -3289,7 +3405,7 @@ namespace eterbase
 				if (vkQueueSubmit(m_impl->queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS)
 				{
 					std::fprintf(stderr, "[VK] vkQueueSubmit (present) failed\n");
-					return;
+					return false;
 				}
 			}
 			else
@@ -3312,12 +3428,21 @@ namespace eterbase
 			present.pSwapchains = &m_impl->swapchain;
 			present.pImageIndices = &m_impl->swapImageIndex;
 			VkResult result = vkQueuePresentKHR(m_impl->queue, &present);
-			if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
+			const bool outOfDate = result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR;
+			if (outOfDate)
 				m_impl->swapchainDirty = true;
 			vkQueueWaitIdle(m_impl->queue);
 			m_impl->swapAcquired = false;
 			m_impl->presenting = false;
 			m_impl->FlushPendingDestroy();
+			if (result != VK_SUCCESS && !outOfDate)
+			{
+				// Out-of-date/suboptimal are expected swapchain states (recreated
+				// next BeginFrame); any other present result is a real failure.
+				std::fprintf(stderr, "[VK] vkQueuePresentKHR failed: %d\n", (int)result);
+				return false;
+			}
+			return true;
 		}
 
 		bool VulkanRenderBackend::AttachSurface(void* nativeSurface, uint32_t width, uint32_t height)
@@ -3365,7 +3490,7 @@ namespace eterbase
 			m_impl->hasPendingState = true;
 		}
 
-		void VulkanRenderBackend::Draw(const DrawCall& call)
+		bool VulkanRenderBackend::Draw(const DrawCall& call)
 		{
 			// Mirror the desktop GL backend's stage-1 specular split: the base
 			// draw runs without stage 1, then an additive glow pass renders the
@@ -3375,18 +3500,15 @@ namespace eterbase
 			const bool specularAdd = sphereMap && sphereMap->texture.image &&
 									 call.state.stages[1].colorOp == D3DTOP_MODULATEALPHA_ADDCOLOR;
 			if (!specularAdd)
-			{
-				DrawOnce(call, call.state, true);
-				return;
-			}
+				return DrawOnce(call, call.state, true);
 
 			RenderState baseState = call.state;
 			baseState.stages[1].colorOp = D3DTOP_DISABLE;
 			baseState.stages[1].alphaOp = D3DTOP_DISABLE;
-			DrawOnce(call, baseState, true);
+			const bool baseOk = DrawOnce(call, baseState, true);
 
 			if ((call.state.textureFactor >> 24) == 0)
-				return;
+				return baseOk;
 
 			RenderState glowState = call.state;
 			glowState.stages[1].colorOp = D3DTOP_SELECTARG2;
@@ -3399,22 +3521,25 @@ namespace eterbase
 			glowState.zWriteEnable = false;
 			if (glowState.zEnable)
 				glowState.zFunc = D3DCMP_LESSEQUAL;
-			DrawOnce(call, glowState, false);
+			return DrawOnce(call, glowState, false) && baseOk;
 		}
 
-		void VulkanRenderBackend::DrawOnce(const DrawCall& call, const RenderState& inputState, bool writeAlpha)
+		bool VulkanRenderBackend::DrawOnce(const DrawCall& call, const RenderState& inputState, bool writeAlpha)
 		{
 			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording() || !m_impl->BeginRenderPassIfNeeded())
-				return;
+			{
+				std::fprintf(stderr, "[VK] draw dropped: device, command buffer or render pass unavailable\n");
+				return false;
+			}
 			// The façade hands the full snapshot to Draw(); ApplyState records it.
 			ApplyState(inputState);
-			if (!m_impl->hasPendingState) return;
+			if (!m_impl->hasPendingState) return true;
 			const RenderState& state = m_impl->pendingState;
 
 			const DWORD fvf = call.fvf;
 			const uint32_t stride = call.stride;
 			const uint8_t* vb = static_cast<const uint8_t*>(call.vertexData);
-			if (!vb || !stride) return;
+			if (!vb || !stride) return false;
 
 			const uint8_t* uploadPtr = vb;
 			size_t vertexCount = 0;
@@ -3438,18 +3563,20 @@ namespace eterbase
 				uploadPtr = vb + (size_t)call.startVertex * stride;
 				vertexCount = call.vertexCount;
 			}
-			if (vertexCount == 0) return;
+			if (vertexCount == 0) return true;
 
+			// Ring capacity: grow the per-frame rings instead of dropping the draw
+			// (G4.4). A failed grow is an honest draw failure.
 			const uint32_t vertexBytes = (uint32_t)(vertexCount * stride);
-			if (m_impl->vboUsed + vertexBytes > kVboBytes)
+			if (m_impl->vboUsed + vertexBytes > m_impl->vboCapacity)
 			{
-				std::fprintf(stderr, "[VK] vertex buffer exhausted\n");
-				return;
+				if (!m_impl->GrowVbo(m_impl->vboUsed + vertexBytes))
+					return false;
 			}
-			if (m_impl->uboUsed >= kMaxUboSlots)
+			if (m_impl->uboUsed >= m_impl->uboSlots)
 			{
-				std::fprintf(stderr, "[VK] uniform buffer exhausted\n");
-				return;
+				if (!m_impl->GrowUbo())
+					return false;
 			}
 
 			// Vertex data.
@@ -3763,7 +3890,11 @@ namespace eterbase
 			key.normalOffset = normalOffset;
 
 			VkPipeline pipeline = m_impl->GetPipeline(key, stride, colorOffset, texOffset, texOffset1, normalOffset);
-			if (!pipeline) return;
+			if (!pipeline)
+			{
+				std::fprintf(stderr, "[VK] draw dropped: no graphics pipeline\n");
+				return false;
+			}
 
 			// Texture descriptor set.
 			VkDescriptorSet set = VK_NULL_HANDLE;
@@ -3785,7 +3916,11 @@ namespace eterbase
 				set = m_impl->GetTextureSet(0xFFFFFFFEu, 0, m_impl->dummyTexture.texture.viewEpoch,
 											m_impl->dummyTexture.texture, samplerKey, vkSampler);
 			}
-			if (!set) return;
+			if (!set)
+			{
+				std::fprintf(stderr, "[VK] draw dropped: texture descriptor set unavailable\n");
+				return false;
+			}
 
 			// Stage 1 texture descriptor set (set 1).
 			VkDescriptorSet set1 = VK_NULL_HANDLE;
@@ -3807,7 +3942,11 @@ namespace eterbase
 				set1 = m_impl->GetTextureSet1(0xFFFFFFFEu, 0, m_impl->dummyTexture.texture.viewEpoch,
 											  m_impl->dummyTexture.texture, samplerKey1, vkSampler1);
 			}
-			if (!set1) return;
+			if (!set1)
+			{
+				std::fprintf(stderr, "[VK] draw dropped: stage-1 descriptor set unavailable\n");
+				return false;
+			}
 
 			VkCommandBuffer cmd = m_impl->cmd;
 			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -3883,10 +4022,10 @@ namespace eterbase
 				// Indexed draws: upload the indices into the vertex buffer tail and
 				// bind them as an index buffer (the seam carries both widths).
 				const uint32_t indexBytes = call.indexCount * (call.index32 ? 4u : 2u);
-				if (m_impl->vboUsed + indexBytes > kVboBytes)
+				if (m_impl->vboUsed + indexBytes > m_impl->vboCapacity)
 				{
-					std::fprintf(stderr, "[VK] vertex buffer exhausted (indices)\n");
-					return;
+					if (!m_impl->GrowVbo(m_impl->vboUsed + indexBytes))
+						return false;
 				}
 				const uint32_t indexOffset = m_impl->vboUsed;
 				std::memcpy(static_cast<uint8_t*>(m_impl->vboMapped) + indexOffset, call.indexData, indexBytes);
@@ -3899,6 +4038,7 @@ namespace eterbase
 			{
 				vkCmdDraw(cmd, call.vertexCount, 1, 0, 0);
 			}
+			return true;
 		}
 
 		bool VulkanRenderBackend::Readback(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
@@ -3958,9 +4098,12 @@ namespace eterbase
 				submit.signalSemaphoreCount = 1;
 				submit.pSignalSemaphores = &m_impl->renderFinished;
 			}
+			std::fprintf(stderr, "[dbg] readback submit\n");
 			VkResult submitResult = vkQueueSubmit(m_impl->queue, 1, &submit, VK_NULL_HANDLE);
 			if (submitResult != VK_SUCCESS) { std::fprintf(stderr, "[VK] vkQueueSubmit failed: %d\n", (int)submitResult); return false; }
+			std::fprintf(stderr, "[dbg] readback wait\n");
 			VkResult waitResult = vkQueueWaitIdle(m_impl->queue);
+			std::fprintf(stderr, "[dbg] readback done\n");
 			if (waitResult != VK_SUCCESS) { std::fprintf(stderr, "[VK] vkQueueWaitIdle failed: %d\n", (int)waitResult); return false; }
 			m_impl->FlushPendingDestroy();
 

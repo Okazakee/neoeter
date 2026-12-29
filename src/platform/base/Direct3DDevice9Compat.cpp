@@ -157,16 +157,17 @@ HRESULT IDirect3DTexture9::LockRect(UINT Level, D3DLOCKED_RECT* pLockedRect, con
 
 HRESULT IDirect3DTexture9::UnlockRect(UINT)
 {
-	UploadToBackend();
-	return S_OK;
+	// Honest failure (G4.4): a rejected upload leaves the texture dirty so a
+	// later UnlockRect retries, and the HRESULT reports E_FAIL.
+	return UploadToBackend() ? S_OK : E_FAIL;
 }
 
-void IDirect3DTexture9::UploadLevelToBackend(UINT level, const BYTE* pBytes, size_t dataSize)
+bool IDirect3DTexture9::UploadLevelToBackend(UINT level, const BYTE* pBytes, size_t dataSize)
 {
-	if (!pBytes || dataSize <= 0) return;
+	if (!pBytes || dataSize <= 0) return false;
 	UINT mipW = std::max(1u, m_width >> level);
 	UINT mipH = std::max(1u, m_height >> level);
-	Backend().UploadTextureLevel(m_handle, level, (uint32_t)m_format, mipW, mipH, pBytes, dataSize);
+	return Backend().UploadTextureLevel(m_handle, level, (uint32_t)m_format, mipW, mipH, pBytes, dataSize);
 }
 
 void IDirect3DTexture9::Fill(const DWORD color)
@@ -197,18 +198,23 @@ void IDirect3DTexture9::Fill(const DWORD color)
 	m_dirty = true;
 }
 
-void IDirect3DTexture9::UploadToBackend()
+bool IDirect3DTexture9::UploadToBackend()
 {
-	if (m_bDepthTexture) return;
-	if (m_data.empty()) return;
+	if (m_bDepthTexture) return true;
+	if (m_data.empty()) return true;
 	if (!m_handle.IsValid())
 	{
 		m_handle = Backend().CreateTexture();
 	}
-	if (!m_handle.IsValid()) return;
+	if (!m_handle.IsValid())
+	{
+		// Keep m_dirty: a failed handle creation is retried on the next unlock.
+		std::fprintf(stderr, "[D3D] texture upload failed: no backend texture handle\n");
+		return false;
+	}
 
 	// Upload Level 0
-	UploadLevelToBackend(0, m_data.data(), m_data.size());
+	bool ok = UploadLevelToBackend(0, m_data.data(), m_data.size());
 
 	// Upload any other mip levels
 	UINT maxLevel = 0;
@@ -217,13 +223,17 @@ void IDirect3DTexture9::UploadToBackend()
 		UINT level = kv.first;
 		if (level > 0 && !kv.second.empty())
 		{
-			UploadLevelToBackend(level, kv.second.data(), kv.second.size());
+			if (ok)
+				ok = UploadLevelToBackend(level, kv.second.data(), kv.second.size());
 			if (level > maxLevel) maxLevel = level;
 		}
 	}
 
-	Backend().FinalizeTexture(m_handle, maxLevel);
-	m_dirty = false;
+	if (ok)
+		ok = Backend().FinalizeTexture(m_handle, maxLevel);
+	if (ok)
+		m_dirty = false;
+	return ok;
 }
 
 size_t IDirect3DTexture9::GetFormatBytesPerPixel(D3DFORMAT fmt)
@@ -332,12 +342,13 @@ IDirect3DDevice9::~IDirect3DDevice9()
 
 HRESULT IDirect3DDevice9::BeginScene()
 {
-	Backend().BeginFrame();
-	return S_OK;
+	return Backend().BeginFrame() ? S_OK : E_FAIL;
 }
 
 HRESULT IDirect3DDevice9::EndScene()
 {
+	// Presentation is owned by the window layer (CMSWindow::Present calls
+	// IRenderBackend::Present); EndScene only closes the recorded frame.
 	return S_OK;
 }
 
@@ -611,8 +622,7 @@ HRESULT IDirect3DDevice9::PostProcessDepthOfField(IDirect3DTexture9* pColorTextu
 
 HRESULT IDirect3DDevice9::Clear(DWORD /*Count*/, const RECT* /*pRects*/, DWORD Flags, D3DCOLOR Color, float Z, DWORD Stencil)
 {
-	Backend().Clear((uint32_t)Flags, (uint32_t)Color, Z, (uint32_t)Stencil);
-	return S_OK;
+	return Backend().Clear((uint32_t)Flags, (uint32_t)Color, Z, (uint32_t)Stencil) ? S_OK : E_FAIL;
 }
 
 HRESULT IDirect3DDevice9::SetViewport(const D3DVIEWPORT9* pViewport)
@@ -1078,8 +1088,7 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE PrimitiveType, UINT Sta
 	call.primitiveCount = PrimitiveCount;
 	std::memcpy(call.primaryColor, primaryColor, sizeof(primaryColor));
 
-	Backend().Draw(call);
-	return S_OK;
+	return Backend().Draw(call) ? S_OK : E_FAIL;
 }
 
 HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE PrimitiveType, INT BaseVertexIndex, UINT /*MinIndex*/, UINT NumVertices, UINT StartIndex, UINT PrimitiveCount)
@@ -1129,8 +1138,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE PrimitiveType, I
 	call.primitiveCount = PrimitiveCount;
 	std::memcpy(call.primaryColor, primaryColor, sizeof(primaryColor));
 
-	Backend().Draw(call);
-	return S_OK;
+	return Backend().Draw(call) ? S_OK : E_FAIL;
 }
 
 HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType, UINT PrimitiveCount, const void* pVertexStreamZeroData, UINT VertexStreamZeroStride)
@@ -1178,8 +1186,7 @@ HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType, UINT P
 	call.primitiveCount = PrimitiveCount;
 	std::memcpy(call.primaryColor, primaryColor, sizeof(primaryColor));
 
-	Backend().Draw(call);
-	return S_OK;
+	return Backend().Draw(call) ? S_OK : E_FAIL;
 }
 
 HRESULT IDirect3DDevice9::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType, UINT /*MinVertexIndex*/, UINT NumVertexIndices, UINT PrimitiveCount, const void* pIndexData, D3DFORMAT IndexDataFormat, const void* pVertexStreamZeroData, UINT VertexStreamZeroStride)
@@ -1227,8 +1234,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType,
 	call.primitiveCount = PrimitiveCount;
 	std::memcpy(call.primaryColor, primaryColor, sizeof(primaryColor));
 
-	Backend().Draw(call);
-	return S_OK;
+	return Backend().Draw(call) ? S_OK : E_FAIL;
 }
 
 #endif // OPENMT2_RENDERER_GL || OPENMT2_RENDERER_VK || OPENMT2_RENDERER_GLES

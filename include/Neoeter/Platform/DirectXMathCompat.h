@@ -2099,7 +2099,7 @@ class IDirect3DTexture9 : public IDirect3DBaseTexture9
 		RenderHandle GetTextureHandle();
 		HRESULT LockRect(UINT Level, D3DLOCKED_RECT* pLockedRect, const RECT* pRect, DWORD Flags);
 		HRESULT UnlockRect(UINT Level);
-		void UploadToBackend();
+		bool UploadToBackend();
 		void Fill(const DWORD color);
 		INT GetPitch(UINT Level = 0) const;
 		size_t GetLevelDataSize(UINT Level) const;
@@ -2107,7 +2107,7 @@ class IDirect3DTexture9 : public IDirect3DBaseTexture9
 		HRESULT GetSurfaceLevel(UINT Level, IDirect3DSurface9** ppSurfaceLevel);
 
 	private:
-		void UploadLevelToBackend(UINT level, const BYTE* pBytes, size_t dataSize);
+		bool UploadLevelToBackend(UINT level, const BYTE* pBytes, size_t dataSize);
 
 		UINT m_width;
 		UINT m_height;

@@ -326,7 +326,10 @@ void CMSWindow::Present()
 {
 #if defined(OPENMT2_RENDERER_VK)
 	// The Vulkan backend owns the swapchain: Present() submits and presents.
-	Platform_GetRenderBackend().Present();
+	// A failed submit/present is logged here instead of being dropped silently
+	// (the window layer is the only caller and cannot return an HRESULT).
+	if (!Platform_GetRenderBackend().Present())
+		std::fprintf(stderr, "[render] Vulkan Present failed\n");
 	return;
 #else
 	if (ms_pGLContext && ms_pSDLWindow)

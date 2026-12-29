@@ -1116,18 +1116,18 @@ void main()
 			++slot.generation;
 		}
 
-		void GLRenderBackend::UploadTextureLevel(RenderHandle texture, uint32_t level, uint32_t format,
+		bool GLRenderBackend::UploadTextureLevel(RenderHandle texture, uint32_t level, uint32_t format,
 												 uint32_t width, uint32_t height, const void* data,
 												 size_t dataSize)
 		{
 			ResourceSlot* slot = Lookup(texture, ResourceKind::Texture);
-			if (!slot || !data || dataSize == 0) return;
+			if (!slot || !data || dataSize == 0) return false;
 
 			if (!slot->glName)
 			{
 				GLuint name = 0;
 				glGenTextures(1, &name);
-				if (!name) return;
+				if (!name) return false;
 				slot->glName = name;
 			}
 			glBindTexture(GL_TEXTURE_2D, slot->glName);
@@ -1231,12 +1231,13 @@ void main()
 			{
 				glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, mipW, mipH, 0, GL_BGRA, GL_UNSIGNED_BYTE, data);
 			}
+			return true;
 		}
 
-		void GLRenderBackend::FinalizeTexture(RenderHandle texture, uint32_t maxLevel)
+		bool GLRenderBackend::FinalizeTexture(RenderHandle texture, uint32_t maxLevel)
 		{
 			ResourceSlot* slot = Lookup(texture, ResourceKind::Texture);
-			if (!slot || !slot->glName) return;
+			if (!slot || !slot->glName) return false;
 
 			glBindTexture(GL_TEXTURE_2D, slot->glName);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)maxLevel);
@@ -1251,6 +1252,7 @@ void main()
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			return true;
 		}
 
 		void GLRenderBackend::EnsureFramebuffer()
@@ -1626,7 +1628,7 @@ void main()
 			glViewport(x, y, (GLsizei)width, (GLsizei)height);
 		}
 
-		void GLRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
+		bool GLRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
 		{
 			EnsureDefaultFramebuffer();
 			GLbitfield mask = 0;
@@ -1647,6 +1649,7 @@ void main()
 			}
 			if (flags & D3DCLEAR_STENCIL)
 			{
+				// No stencil attachment exists (depth16): documented no-op.
 				glClearStencil((GLint)stencil);
 				mask |= GL_STENCIL_BUFFER_BIT;
 			}
@@ -1654,21 +1657,24 @@ void main()
 			{
 				glClear(mask);
 			}
+			return true;
 		}
 
-		void GLRenderBackend::BeginFrame()
+		bool GLRenderBackend::BeginFrame()
 		{
 			EnsureDefaultFramebuffer();
 			// Frame boundaries stay with the window layer until the swapchain
 			// abstraction lands (plan §4.4 item 4); the seam still exposes the hook
 			// so the façade's BeginScene/EndScene have a single owner.
 			gs_lightCache.valid = false;
+			return true;
 		}
 
-		void GLRenderBackend::Present()
+		bool GLRenderBackend::Present()
 		{
 			// Presentation is SDL_GL_SwapWindow in EterLib (GrpScreen.cpp); the GL
 			// backend does not own the swapchain yet.
+			return true;
 		}
 
 		void GLRenderBackend::BindStageTexture(uint32_t stage, RenderHandle texture)
@@ -2107,7 +2113,7 @@ void main()
 			}
 		}
 
-		void GLRenderBackend::Draw(const DrawCall& call)
+		bool GLRenderBackend::Draw(const DrawCall& call)
 		{
 			auto drawWithState = [this, &call](const RenderState& state, bool writeAlpha)
 			{
@@ -2150,7 +2156,7 @@ void main()
 			if (!specularAdd)
 			{
 				drawWithState(call.state, true);
-				return;
+				return true;
 			}
 
 			RenderState baseState = call.state;
@@ -2159,7 +2165,7 @@ void main()
 			drawWithState(baseState, true);
 
 			if ((call.state.textureFactor >> 24) == 0)
-				return;
+				return true;
 
 			RenderState glowState = call.state;
 			glowState.stages[1].colorOp = D3DTOP_SELECTARG2;
@@ -2173,6 +2179,7 @@ void main()
 			if (glowState.zEnable)
 				glowState.zFunc = D3DCMP_LESSEQUAL;
 			drawWithState(glowState, false);
+			return true;
 		}
 
 		bool GLRenderBackend::Readback(uint32_t x, uint32_t y, uint32_t width, uint32_t height,

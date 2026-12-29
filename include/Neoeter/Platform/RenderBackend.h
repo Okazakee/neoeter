@@ -230,12 +230,16 @@ class IRenderBackend
 		virtual void Destroy(RenderHandle handle) = 0;
 
 		// Uploads one mip level. `format` is a D3DFORMAT value; the backend owns the
-		// format translation (DXT1/3/5, 16-bit expansion, BGRA).
-		virtual void UploadTextureLevel(RenderHandle texture, uint32_t level,
+		// format translation (DXT1/3/5, 16-bit expansion, BGRA). Returns false on
+		// a rejected/failed upload (bad data, unsupported format, allocation or
+		// copy failure) so the façade can surface E_FAIL and keep the texture
+		// dirty for a retry (G4.4).
+		virtual bool UploadTextureLevel(RenderHandle texture, uint32_t level,
 										uint32_t format, uint32_t width, uint32_t height,
 										const void* data, size_t size) = 0;
 		// Applies the mip/filter defaults a texture has before any sampler state.
-		virtual void FinalizeTexture(RenderHandle texture, uint32_t maxLevel) = 0;
+		// False when the texture is unusable (image creation/upload failed).
+		virtual bool FinalizeTexture(RenderHandle texture, uint32_t maxLevel) = 0;
 
 		virtual uintptr_t GetNativeTexture(RenderHandle texture) = 0;
 
@@ -252,11 +256,18 @@ class IRenderBackend
 		// façade clears the full target; no client draws with rects: documented
 		// exception). D3DCLEAR_STENCIL is a no-op on every backend because no
 		// depth attachment carries a stencil aspect (GL/GLES depth16, Vulkan
-		// D32_SFLOAT) and Caps().twoSidedStencil is false.
-		virtual void Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil) = 0;
+		// D32_SFLOAT) and Caps().twoSidedStencil is false. Returns false when
+		// the backend could not record/clear (device or target setup failure),
+		// which the façade surfaces as E_FAIL instead of dropping the clear.
+		virtual bool Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil) = 0;
 
-		virtual void BeginFrame() = 0;
-		virtual void Present() = 0;
+		// False when the frame could not begin (device/target setup, swapchain
+		// acquire failure); the façade surfaces E_FAIL from BeginScene.
+		virtual bool BeginFrame() = 0;
+		// False when the presented frame could not be submitted (submit/present
+		// failure); out-of-date swapchains are not failures. The façade
+		// surfaces E_FAIL from EndScene.
+		virtual bool Present() = 0;
 
 		// Optional presentation surface. The window layer creates the native
 		// surface (a VkSurfaceKHR for Vulkan) and hands it to the backend; the
@@ -285,7 +296,11 @@ class IRenderBackend
 		// corresponding GL state now; a compiled backend records the key instead.
 		virtual void ApplyState(const RenderState& state) = 0;
 
-		virtual void Draw(const DrawCall& call) = 0;
+		// One draw. False when the backend could not record/execute the draw
+		// (device, target, pipeline, descriptor or capacity failure); the façade
+		// surfaces E_FAIL from DrawPrimitive* instead of dropping it silently.
+		// An empty draw (no vertices) is not a failure.
+		virtual bool Draw(const DrawCall& call) = 0;
 
 		// The only readback entry point: screenshots and conformance.
 		// Row order contract (all backends): raw bottom-up rows, starting at

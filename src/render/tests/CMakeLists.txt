@@ -100,6 +100,13 @@ if(UNIX)
         target_include_directories(test_render_caps PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_compile_options(test_render_caps PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
         add_test(NAME render_caps COMMAND test_render_caps)
+
+        # Per-frame ring capacity (P1-4 G4.4): record-only 10,000-draw frame.
+        add_executable(test_render_capacity test_render_capacity.cpp ${_OFFSCREEN_SOURCE})
+        target_link_libraries(test_render_capacity PRIVATE neoeter_render ${_GOLDEN_GL_LIBS})
+        target_include_directories(test_render_capacity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_options(test_render_capacity PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+        add_test(NAME render_capacity COMMAND test_render_capacity)
         if(NEOETER_RENDERER STREQUAL "VK")
             # Pin the software Vulkan device (lavapipe) for the golden baseline.
             set_tests_properties(render_golden PROPERTIES
@@ -119,6 +126,10 @@ if(UNIX)
             set_tests_properties(render_caps PROPERTIES
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 60
+            )
+            set_tests_properties(render_capacity PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 120
             )
             # Swapchain presentation smoke test (hidden SDL window + VkSurfaceKHR).
             add_executable(test_vulkan_present test_vulkan_present.cpp)
@@ -141,6 +152,10 @@ if(UNIX)
             set_tests_properties(render_caps PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 60
+            )
+            set_tests_properties(render_capacity PROPERTIES
+                ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 120
             )
         endif()
     else()

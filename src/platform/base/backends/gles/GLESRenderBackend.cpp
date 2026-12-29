@@ -877,18 +877,18 @@ void main()
 			++slot.generation;
 		}
 
-		void GLESRenderBackend::UploadTextureLevel(RenderHandle texture, uint32_t level, uint32_t format,
+		bool GLESRenderBackend::UploadTextureLevel(RenderHandle texture, uint32_t level, uint32_t format,
 												   uint32_t width, uint32_t height, const void* data,
 												   size_t dataSize)
 		{
 			ResourceSlot* slot = Lookup(texture, ResourceKind::Texture);
-			if (!slot || !data || dataSize == 0) return;
+			if (!slot || !data || dataSize == 0) return false;
 
 			if (!slot->glName)
 			{
 				GLuint name = 0;
 				glGenTextures(1, &name);
-				if (!name) return;
+				if (!name) return false;
 				slot->glName = name;
 			}
 			glBindTexture(GL_TEXTURE_2D, slot->glName);
@@ -980,12 +980,13 @@ void main()
 				}
 				glTexImage2D(GL_TEXTURE_2D, (GLint)level, GL_RGBA, mipW, mipH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
 			}
+			return true;
 		}
 
-		void GLESRenderBackend::FinalizeTexture(RenderHandle texture, uint32_t maxLevel)
+		bool GLESRenderBackend::FinalizeTexture(RenderHandle texture, uint32_t maxLevel)
 		{
 			ResourceSlot* slot = Lookup(texture, ResourceKind::Texture);
-			if (!slot || !slot->glName) return;
+			if (!slot || !slot->glName) return false;
 
 			glBindTexture(GL_TEXTURE_2D, slot->glName);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)maxLevel);
@@ -996,6 +997,7 @@ void main()
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			return true;
 		}
 
 		void GLESRenderBackend::EnsureFramebuffer()
@@ -1272,7 +1274,7 @@ void main()
 			glViewport(x, y, (GLsizei)width, (GLsizei)height);
 		}
 
-		void GLESRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
+		bool GLESRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
 		{
 			EnsureDefaultFramebuffer();
 			GLbitfield mask = 0;
@@ -1293,20 +1295,24 @@ void main()
 			}
 			if (flags & D3DCLEAR_STENCIL)
 			{
+				// No stencil attachment exists (depth16): documented no-op.
 				glClearStencil((GLint)stencil);
 				mask |= GL_STENCIL_BUFFER_BIT;
 			}
 			if (mask)
 				glClear(mask);
+			return true;
 		}
 
-		void GLESRenderBackend::BeginFrame()
+		bool GLESRenderBackend::BeginFrame()
 		{
 			EnsureDefaultFramebuffer();
+			return true;
 		}
 
-		void GLESRenderBackend::Present()
+		bool GLESRenderBackend::Present()
 		{
+			return true;
 		}
 
 		void GLESRenderBackend::BindStageTexture(uint32_t stage, RenderHandle texture)
@@ -1739,7 +1745,7 @@ void main()
 			(void)kAppliedStages;
 		}
 
-		void GLESRenderBackend::Draw(const DrawCall& call)
+		bool GLESRenderBackend::Draw(const DrawCall& call)
 		{
 			// Mirror the desktop GL backend's stage-1 specular split: base draw
 			// without stage 1, then an additive glow pass weighted by the base
@@ -1748,18 +1754,15 @@ void main()
 			const bool specularAdd = sphereMap && sphereMap->glName &&
 									 call.state.stages[1].colorOp == D3DTOP_MODULATEALPHA_ADDCOLOR;
 			if (!specularAdd)
-			{
-				DrawOnce(call, call.state, true);
-				return;
-			}
+				return DrawOnce(call, call.state, true);
 
 			RenderState baseState = call.state;
 			baseState.stages[1].colorOp = D3DTOP_DISABLE;
 			baseState.stages[1].alphaOp = D3DTOP_DISABLE;
-			DrawOnce(call, baseState, true);
+			bool ok = DrawOnce(call, baseState, true);
 
 			if ((call.state.textureFactor >> 24) == 0)
-				return;
+				return ok;
 
 			RenderState glowState = call.state;
 			glowState.stages[1].colorOp = D3DTOP_SELECTARG2;
@@ -1772,12 +1775,21 @@ void main()
 			glowState.zWriteEnable = false;
 			if (glowState.zEnable)
 				glowState.zFunc = D3DCMP_LESSEQUAL;
-			DrawOnce(call, glowState, false);
+			return DrawOnce(call, glowState, false) && ok;
 		}
 
-		void GLESRenderBackend::DrawOnce(const DrawCall& call, const RenderState& state, bool writeAlpha)
+		bool GLESRenderBackend::DrawOnce(const DrawCall& call, const RenderState& state, bool writeAlpha)
 		{
-			if (!EnsureProgram()) return;
+			if (!EnsureProgram())
+			{
+				// Shader link failure: the draw is dropped, report it honestly.
+				if (!m_programErrorLogged)
+				{
+					m_programErrorLogged = true;
+					std::fprintf(stderr, "[GLES] draw skipped: fixed-function program unavailable\n");
+				}
+				return false;
+			}
 			ApplyState(state);
 			if (!writeAlpha)
 			{
@@ -1791,7 +1803,7 @@ void main()
 			const DWORD fvf = call.fvf;
 			const uint32_t stride = call.stride;
 			const uint8_t* vb = static_cast<const uint8_t*>(call.vertexData);
-			if (!vb || !stride) return;
+			if (!vb || !stride) return false;
 
 			const uint8_t* uploadPtr = vb;
 			size_t vertexCount = 0;
@@ -1817,7 +1829,7 @@ void main()
 				uploadPtr = vb + (size_t)call.startVertex * stride;
 				vertexCount = call.vertexCount;
 			}
-			if (vertexCount == 0) return;
+			if (vertexCount == 0) return true;
 
 			glBindVertexArray(m_vao);
 			glBindBuffer(GL_ARRAY_BUFFER, m_vbo);
@@ -1914,6 +1926,7 @@ void main()
 			glBindBuffer(GL_ARRAY_BUFFER, 0);
 			if (!writeAlpha)
 				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+			return true;
 		}
 
 		bool GLESRenderBackend::Readback(uint32_t x, uint32_t y, uint32_t width, uint32_t height,

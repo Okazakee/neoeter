@@ -32,10 +32,10 @@ namespace eterbase
 				RenderHandle CreateDepthTexture(uint32_t width, uint32_t height) override;
 				void Destroy(RenderHandle handle) override;
 
-				void UploadTextureLevel(RenderHandle texture, uint32_t level, uint32_t format,
+				bool UploadTextureLevel(RenderHandle texture, uint32_t level, uint32_t format,
 										uint32_t width, uint32_t height, const void* data,
 										size_t size) override;
-				void FinalizeTexture(RenderHandle texture, uint32_t maxLevel) override;
+				bool FinalizeTexture(RenderHandle texture, uint32_t maxLevel) override;
 				uintptr_t GetNativeTexture(RenderHandle texture) override;
 
 				void BindDefaultRenderTarget() override;
@@ -46,10 +46,10 @@ namespace eterbase
 											 const DepthOfFieldParams& params,
 											 uint32_t width, uint32_t height) override;
 				void SetViewport(int32_t x, int32_t y, uint32_t width, uint32_t height) override;
-				void Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil) override;
+				bool Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil) override;
 
-				void BeginFrame() override;
-				void Present() override;
+				bool BeginFrame() override;
+				bool Present() override;
 
 				// Presentation surface (optional). The window layer creates the native
 				// surface (a VkSurfaceKHR for this backend) and hands it over; the
@@ -60,13 +60,13 @@ namespace eterbase
 
 				void BindStageTexture(uint32_t stage, RenderHandle texture) override;
 				void ApplyState(const RenderState& state) override;
-				void Draw(const DrawCall& call) override;
+				bool Draw(const DrawCall& call) override;
 
 				bool Readback(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
 							  uint32_t* outArgb) override;
 
 			private:
-				void DrawOnce(const DrawCall& call, const RenderState& state, bool writeAlpha);
+				bool DrawOnce(const DrawCall& call, const RenderState& state, bool writeAlpha);
 
 				struct Impl;
 				Impl* m_impl = nullptr;
