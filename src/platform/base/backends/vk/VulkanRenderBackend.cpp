@@ -2613,7 +2613,14 @@ namespace eterbase
 			key.depthWrite = state.zWriteEnable ? 1 : 0;
 			key.depthFunc = state.zFunc;
 			key.cullMode = state.cullMode;
-			key.flipWinding = flipY ? 1u : 0u;
+			// Winding: the front-face definition has to follow the number of y mirrors
+			// in effect. The projection mirrors y only for offscreen render targets
+			// (a presented target keeps the projection as handed in, so the negative
+			// viewport below can compensate), and the presenting viewport itself is a
+			// mirror. Within the render pass the winding flips when exactly one of the
+			// two applies; the desktop backend flips both together (projection + its
+			// own front-face rule) and is the reference.
+			key.flipWinding = ((flipY ? 1u : 0u) ^ (m_impl->presenting ? 1u : 0u));
 			key.topology = (uint32_t)ToVkTopology((D3DPRIMITIVETYPE)call.primitiveType);
 			key.hasColor = hasColor ? 1 : 0;
 			key.hasTexCoord = hasTexCoord ? 1 : 0;
