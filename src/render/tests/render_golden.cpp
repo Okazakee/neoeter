@@ -930,7 +930,60 @@ namespace
 		};
 	}
 
+	// G1.4: pins the documented D3DTA_SPECULAR alias (primary/diffuse colour)
+	// and the D3DFVF_SPECULAR vertex-layout skip. The client never selects
+	// D3DTA_SPECULAR in a texture stage (grep in client/ and neoeter/), so the
+	// specular channel is carried for layout only and the alias is the pinned
+	// contract.
+	void SceneFvfSpecular(Renderer& renderer)
+	{
+		Ortho(renderer);
+		STATEMANAGER.SetRenderState(D3DRS_COLORVERTEX, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_LIGHTING, FALSE);
 
+		LPDIRECT3DTEXTURE9 dummy = CreateTexture(renderer.Device(), 4, 4,
+			std::vector<uint32_t>(16, D3DCOLOR_ARGB(255, 10, 10, 10)));
+		LPDIRECT3DTEXTURE9 solid = CreateTexture(renderer.Device(), 4, 4,
+			std::vector<uint32_t>(16, D3DCOLOR_ARGB(255, 30, 200, 90)));
+		TEST_ASSERT(dummy != nullptr && solid != nullptr);
+
+		// Left: stage0 SELECTARG1 D3DTA_SPECULAR with a texture bound so the
+		// backend stage path (not the facade CPU fold) evaluates the argument.
+		STATEMANAGER.SetTexture(0, dummy);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_SPECULAR);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_SPECULAR);
+		std::vector<VertexSpec> left = QuadSpec(20.0f, 20.0f, 70.0f, 100.0f, -0.5f,
+			D3DCOLOR_ARGB(255, 200, 100, 50), D3DCOLOR_ARGB(255, 10, 20, 30), 0.0f, 0.0f, 1.0f, 1.0f);
+		renderer.DrawFvf(kFvfSpec, D3DPT_TRIANGLELIST, 2, left.data(), sizeof(VertexSpec));
+
+		// Right: MODULATE texture x diffuse with TEX1 after the 4-byte specular
+		// channel; catches an FVF stride/offset mismatch.
+		STATEMANAGER.SetTexture(0, solid);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		std::vector<VertexSpec> right = QuadSpec(90.0f, 20.0f, 140.0f, 100.0f, -0.5f,
+			D3DCOLOR_ARGB(255, 255, 255, 255), D3DCOLOR_ARGB(255, 40, 50, 60), 0.0f, 0.0f, 1.0f, 1.0f);
+		renderer.DrawFvf(kFvfSpec, D3DPT_TRIANGLELIST, 2, right.data(), sizeof(VertexSpec));
+
+		UnbindTexture(solid);
+		STATEMANAGER.SetTexture(0, nullptr);
+		dummy->Release();
+	}
+
+	bool VerifyFvfSpecular(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "fvf_specular/alias_primary", 45, 60, 200, 100, 50, 255);
+		ok &= ProbePixelBytes(image, "fvf_specular/texcoord_after_specular", 115, 60, 30, 200, 90, 255);
+		return ok;
+	}
 
 	// G1.1: stage-1 MODULATEALPHA_ADDCOLOR two-pass specular split. Left quad
 	// textureFactor alpha 128 (<0/255> base alpha) adds glow * 0.5; right quad
@@ -1215,6 +1268,7 @@ namespace
 		{"texture_mip", SceneTextureMip},
 		{"incremental_state", SceneIncrementalState},
 		{"incremental_overdraw", SceneIncrementalOverdraw},
+		{"fvf_specular", SceneFvfSpecular, VerifyFvfSpecular},
 		{"specular_addcolor", SceneSpecularAddColor, VerifySpecularAddColor},
 		{"stage1_alpha_chain", SceneStage1AlphaChain, VerifyStage1AlphaChain},
 		{"texop_matrix", SceneTexOpMatrix, VerifyTexOpMatrix},

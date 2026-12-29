@@ -1717,6 +1717,9 @@ void main()
 				glVertexAttrib4f(1, 1.0f, 1.0f, 1.0f, 1.0f);
 			}
 
+			// Per-vertex specular channel is skipped in the layout:
+			// the client never selects D3DTA_SPECULAR in a texture stage
+			// (the alias is pinned by the fvf_specular CTest scene).
 			if (fvf & D3DFVF_SPECULAR) offset += 4;
 
 			const uint32_t numTex = (fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT;

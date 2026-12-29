@@ -489,16 +489,23 @@ namespace eterbase
 					uint32_t targetFormat; // 0 = offscreen colour format, 1 = swapchain format
 					uint32_t flipWinding;  // 1 when the projection y is mirrored (render-target flip)
 					uint32_t alphaWrite;   // 0 when a glow pass masks the destination alpha (GL glColorMask)
+					uint32_t stride;
+					uint32_t colorOffset;
+					uint32_t texOffset;
+					uint32_t texOffset1;
+					uint32_t normalOffset;
 
 					bool operator<(const PipelineKey& o) const
 					{
 						return std::tie(blendEnable, srcBlend, dstBlend, depthEnable, depthWrite, depthFunc,
 										cullMode, topology, hasColor, hasTexCoord, hasTexCoord1, hasNormal, posRHW,
-										targetFormat, flipWinding, alphaWrite) <
+										targetFormat, flipWinding, alphaWrite, stride, colorOffset, texOffset,
+										texOffset1, normalOffset) <
 							   std::tie(o.blendEnable, o.srcBlend, o.dstBlend, o.depthEnable, o.depthWrite,
 										o.depthFunc, o.cullMode, o.topology, o.hasColor, o.hasTexCoord,
 										o.hasTexCoord1, o.hasNormal, o.posRHW, o.targetFormat, o.flipWinding,
-										o.alphaWrite);
+										o.alphaWrite, o.stride, o.colorOffset, o.texOffset, o.texOffset1,
+										o.normalOffset);
 					}
 			};
 
@@ -2680,10 +2687,20 @@ namespace eterbase
 				if (fvf & D3DFVF_NORMAL) { normalOffset = (uint32_t)offset; offset += 12; }
 				if (fvf & D3DFVF_PSIZE) offset += 4;
 				if (hasColor) { colorOffset = (uint32_t)offset; offset += 4; }
+				// Per-vertex specular channel is skipped in the layout:
+				// the client never selects D3DTA_SPECULAR in a texture
+				// stage (the alias is pinned by the fvf_specular CTest scene).
 				if (fvf & D3DFVF_SPECULAR) offset += 4;
 				texOffset = (uint32_t)offset;
 				texOffset1 = (uint32_t)offset + 8;
 			}
+			// The pipeline bakes the vertex binding stride and attribute
+			// offsets (VUID input-07904), so they are part of the cache key.
+			key.stride = stride;
+			key.colorOffset = colorOffset;
+			key.texOffset = texOffset;
+			key.texOffset1 = texOffset1;
+			key.normalOffset = normalOffset;
 
 			VkPipeline pipeline = m_impl->GetPipeline(key, stride, colorOffset, texOffset, texOffset1, normalOffset);
 			if (!pipeline) return;

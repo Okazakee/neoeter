@@ -333,6 +333,9 @@ void main()
 					case D3DTA_TFACTOR:
 						return GL_CONSTANT;
 					case D3DTA_SPECULAR:
+						// Documented alias: the client never selects
+						// D3DTA_SPECULAR in a texture stage; pinned by the
+						// fvf_specular CTest scene (G1.4).
 						return GL_PRIMARY_COLOR;
 					case D3DTA_TEMP:
 						return GL_PREVIOUS;
@@ -798,6 +801,10 @@ void main()
 
 				if (fvf & D3DFVF_SPECULAR)
 				{
+					// Per-vertex specular channel is skipped in the layout:
+					// the client never selects D3DTA_SPECULAR in a texture
+					// stage (D3DTA_SPECULAR aliases the primary colour in all
+					// backends; pinned by the fvf_specular CTest scene).
 					offset += 4;
 				}
 

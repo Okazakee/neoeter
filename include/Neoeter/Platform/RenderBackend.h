@@ -140,6 +140,12 @@ struct RenderState
 		bool rangeFogEnable;
 		uint32_t textureFactor;
 		uint32_t lighting;
+		// Carried from D3DRS_COLORVERTEX. The D3D material-source render
+		// states (DIFFUSE/AMBIENT/SPECULAR/EMISSIVE/SPECULARMATERIALSOURCE)
+		// are not part of the seam, so backends do not switch the lit
+		// material to vertex colours; the client's COLORVERTEX sites are the
+		// unlit water pass (MapOutdoorWater.cpp:45) and SpeedTree (which keeps
+		// D3DMCS_MATERIAL), so the state has no observable effect today (G1.4).
 		uint32_t colorVertex;
 		uint32_t ambient;
 		bool specularEnable;
