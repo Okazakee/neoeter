@@ -120,7 +120,7 @@ if(UNIX)
             )
             set_tests_properties(render_golden_validation PROPERTIES
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
-                TIMEOUT 300
+                TIMEOUT 300 SKIP_RETURN_CODE 77
             )
             # Capability honesty (P1-4 G4.2) on the pinned software device.
             set_tests_properties(render_caps PROPERTIES
