@@ -78,6 +78,11 @@ namespace eterbase
 				bool EnsureDepthOfFieldProgram();
 				bool EnsureCombineProgram();
 				void EnsureSamplerObjects();
+				// Applies a snapshot and reports whether the state could be
+				// established (false when the combine shader is required but
+				// unavailable: the draw that would have used it fails instead of
+				// silently skipping the D3DTOP combines, B03).
+				bool ApplyStateChecked(const RenderState& state);
 
 				std::vector<ResourceSlot> m_resources;
 				uint32_t m_framebuffer = 0;
@@ -111,6 +116,9 @@ namespace eterbase
 				int m_cTexFactor = -1;
 				int m_cTex0 = -1;
 				int m_cTex1 = -1;
+				int m_cFogColor = -1;
+				int m_cFogParams = -1;
+				bool m_combineFailureLogged = false;
 		};
 
 	} // namespace gl

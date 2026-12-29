@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -126,11 +127,18 @@ namespace eterbase
 			}
 
 			// GLSL 1.20 fragment combiner for the D3DTOP table GL_COMBINE cannot
-			// express in one unit (ADDSMOOTH, BLENDTEXTUREALPHAPM, PREMODULATE,
-			// MODULATE* alpha/colour variants, MULTIPLYADD, LERP and unknown
-			// ops). Source/modifier semantics mirror ArgSource/ColorOperand and
-			// the alpha table mirrors SetStageAlphaCombine; bitwise ops are
-			// avoided because GLSL 1.20 has none.
+			// express in one unit (ADDSMOOTH, BLENDTEXTUREALPHAPM, MODULATE* alpha/
+			// colour variants, MULTIPLYADD, LERP and unknown ops). The two stages
+			// go through it together whenever any active stage needs it, so the
+			// table also covers the ops GL_COMBINE could express: it mirrors
+			// ArgSource/ColorOperand/SetStageColorCombine and SetStageAlphaCombine
+			// for those. Projective texture coordinates are divided by Q
+			// (texture2DProj, like GL's own s/q) and fog is evaluated here because
+			// the fixed-function fog stage is bypassed while a fragment shader is
+			// active; the fog uniforms carry the state ApplyState applied to
+			// GL_FOG. MODULATEALPHA_ADDCOLOR/MODULATECOLOR_ADDALPHA and friends
+			// follow the D3D9 formula table shared with the D3D reference
+			// (documented approximation where D3D9 differs in operand order).
 			const char* kCombineFragmentShader = R"GLSL(#version 120
 uniform sampler2D uTex0;
 uniform sampler2D uTex1;
@@ -139,6 +147,8 @@ uniform vec4 uStage0A; // x alphaOp, y alphaArg1, z alphaArg2, w active
 uniform vec4 uStage1C;
 uniform vec4 uStage1A;
 uniform vec4 uTexFactor;
+uniform vec4 uFogColor;
+uniform vec4 uFogParams; // x start, y end, z density, w fog mode (0 off, 1 linear, 2 exp, 3 exp2)
 
 vec4 ArgSource(int arg, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
 {
@@ -180,9 +190,9 @@ vec3 CombineColor(int op, int arg0, int arg1, int arg2, vec4 texel, vec4 current
 	vec3 s1 = ColorOperand(arg2, s1v);
 	vec3 sA = ColorOperand(arg0, sAv);
 	float a1 = AlphaOperand(arg1, s0v);
-	if (op == 1) return ColorOperand(arg1, current);
+	if (op == 1) return current.rgb;
 	if (op == 2) return s0;
-	if (op == 3) return ColorOperand(arg1, s1v);
+	if (op == 3) return s1;
 	if (op == 5) return s0 * s1 * 2.0;
 	if (op == 6) return s0 * s1 * 4.0;
 	if (op == 7) return s0 + s1;
@@ -209,14 +219,24 @@ float CombineAlpha(int op, int arg1, int arg2, vec4 texel, vec4 current, vec4 pr
 {
 	vec4 s1v = ArgSource(arg1, texel, current, primary, tfactor);
 	vec4 s2v = ArgSource(arg2, texel, current, primary, tfactor);
-	if (op == 1) return AlphaOperand(arg1, current);
+	if (op == 1) return current.a;
 	if (op == 2) return AlphaOperand(arg1, s1v);
-	if (op == 3) return AlphaOperand(arg1, s2v);
+	if (op == 3) return AlphaOperand(arg2, s2v);
 	float s0 = AlphaOperand(arg1, s1v);
 	float s1 = AlphaOperand(arg2, s2v);
 	if (op == 7 || op == 8) return s0 + s1;
 	if (op == 10) return s0 - s1;
 	return s0 * s1;
+}
+
+float FogFactor(float c)
+{
+	if (uFogParams.w < 1.5)
+		return clamp((uFogParams.y - c) / max(uFogParams.y - uFogParams.x, 1e-6), 0.0, 1.0);
+	if (uFogParams.w < 2.5)
+		return clamp(exp(-uFogParams.z * c), 0.0, 1.0);
+	float d = uFogParams.z * c;
+	return clamp(exp(-(d * d)), 0.0, 1.0);
 }
 
 void main()
@@ -225,7 +245,9 @@ void main()
 	vec4 current = primary;
 	if (uStage0A.w > 0.5)
 	{
-		vec4 texel = texture2D(uTex0, gl_TexCoord[0].xy);
+		// Projective divide: GL divides the transformed (s,t) by q at the
+		// texture access; texture2DProj does the same for every q.
+		vec4 texel = texture2DProj(uTex0, gl_TexCoord[0]);
 		vec4 previous = current;
 		current.rgb = clamp(CombineColor(int(uStage0C.x + 0.5), int(uStage0C.y + 0.5),
 										 int(uStage0C.z + 0.5), int(uStage0C.w + 0.5),
@@ -235,7 +257,7 @@ void main()
 	}
 	if (uStage1A.w > 0.5)
 	{
-		vec4 texel = texture2D(uTex1, gl_TexCoord[1].xy);
+		vec4 texel = texture2DProj(uTex1, gl_TexCoord[1]);
 		vec4 previous = current;
 		current.rgb = clamp(CombineColor(int(uStage1C.x + 0.5), int(uStage1C.y + 0.5),
 										 int(uStage1C.z + 0.5), int(uStage1C.w + 0.5),
@@ -243,7 +265,10 @@ void main()
 		current.a = clamp(CombineAlpha(int(uStage1A.x + 0.5), int(uStage1A.y + 0.5),
 									   int(uStage1A.z + 0.5), texel, previous, primary, uTexFactor), 0.0, 1.0);
 	}
-	gl_FragColor = current;
+	vec3 color = current.rgb;
+	if (uFogParams.w > 0.5)
+		color = mix(uFogColor.rgb, color, FogFactor(gl_FogFragCoord));
+	gl_FragColor = vec4(color, current.a);
 }
 )GLSL";
 
@@ -1461,6 +1486,19 @@ void main()
 
 		bool GLRenderBackend::EnsureCombineProgram()
 		{
+			// Test hook: OPENMT2_GL_COMBINE_FAIL=1 makes the combiner program
+			// unavailable so a CTest can prove the draw fails honestly instead
+			// of silently skipping the D3DTOP combines (B03).
+			const char* forceFail = std::getenv("OPENMT2_GL_COMBINE_FAIL");
+			if (forceFail && forceFail[0] == '1')
+			{
+				if (!m_combineFailureLogged)
+				{
+					m_combineFailureLogged = true;
+					std::fprintf(stderr, "[gl] combine program unavailable (forced by OPENMT2_GL_COMBINE_FAIL)\n");
+				}
+				return false;
+			}
 			if (m_combineProgram) return true;
 			if (m_combineProgramTried) return false;
 			m_combineProgramTried = true;
@@ -1502,6 +1540,8 @@ void main()
 			m_cTexFactor = glGetUniformLocation(program, "uTexFactor");
 			m_cTex0 = glGetUniformLocation(program, "uTex0");
 			m_cTex1 = glGetUniformLocation(program, "uTex1");
+			m_cFogColor = glGetUniformLocation(program, "uFogColor");
+			m_cFogParams = glGetUniformLocation(program, "uFogParams");
 			glUseProgram(program);
 			glUniform1i(m_cTex0, 0);
 			glUniform1i(m_cTex1, 1);
@@ -1727,6 +1767,14 @@ void main()
 
 		void GLRenderBackend::ApplyState(const RenderState& state)
 		{
+			// Void seam entry point: a state that cannot be established (the
+			// combine shader is required but unavailable) is reported by the
+			// Draw() that would have used it (B03).
+			(void)ApplyStateChecked(state);
+		}
+
+		bool GLRenderBackend::ApplyStateChecked(const RenderState& state)
+		{
 			EnsureDefaultFramebuffer();
 			EnsureSamplerObjects();
 			// Texture units above the two applied stages stay disabled: nothing
@@ -1847,8 +1895,16 @@ void main()
 			// shadow passes. GL's fixed-function fog uses the eye-space depth as the fog
 			// coordinate, which matches D3D's non-range vertex fog closely enough.
 			const DWORD fogMode = (state.fogTableMode != D3DFOG_NONE) ? state.fogTableMode : state.fogVertexMode;
-			if (state.fogEnable && isPerspective && fogMode != D3DFOG_NONE &&
-				(fogMode != D3DFOG_LINEAR || state.fogEnd > state.fogStart))
+			const bool fogActive = state.fogEnable && isPerspective && fogMode != D3DFOG_NONE &&
+				(fogMode != D3DFOG_LINEAR || state.fogEnd > state.fogStart);
+			// Fog state handed to the combiner shader: the fixed-function fog
+			// stage does not run while a fragment shader is active, so the
+			// shader evaluates the same three modes from these uniforms (B03).
+			const float fogModeCode = !fogActive ? 0.0f
+				: (fogMode == D3DFOG_LINEAR) ? 1.0f
+				: (fogMode == D3DFOG_EXP) ? 2.0f
+				: 3.0f;
+			if (fogActive)
 			{
 				glEnable(GL_FOG);
 				// D3D9 RANGEFOGENABLE applies to vertex fog only: the fog
@@ -2134,8 +2190,21 @@ void main()
 			}
 			glActiveTexture(GL_TEXTURE0);
 
-			if (needsCombineShader && EnsureCombineProgram())
+			if (needsCombineShader)
 			{
+				if (!EnsureCombineProgram())
+				{
+					// Honest failure (B03): without the combiner program the
+					// D3DTOP operations GL_COMBINE cannot express would be
+					// skipped while program 0 renders the raw texel.
+					if (!m_combineFailureLogged)
+					{
+						m_combineFailureLogged = true;
+						std::fprintf(stderr, "[gl] draw blocked: combine shader unavailable\n");
+					}
+					glUseProgram(0);
+					return false;
+				}
 				const RenderState::TextureStage& ss0 = state.stages[0];
 				const RenderState::TextureStage& ss1 = state.stages[1];
 				const GLfloat stage0C[4] = {(GLfloat)ss0.colorOp, (GLfloat)ss0.colorArg0,
@@ -2146,24 +2215,34 @@ void main()
 											(GLfloat)ss1.colorArg1, (GLfloat)ss1.colorArg2};
 				const GLfloat stage1A[4] = {(GLfloat)ss1.alphaOp, (GLfloat)ss1.alphaArg1,
 											(GLfloat)ss1.alphaArg2, stageActive[1] ? 1.0f : 0.0f};
+				const GLfloat fogColor[4] = {
+					((state.fogColor >> 16) & 0xFF) / 255.0f,
+					((state.fogColor >> 8) & 0xFF) / 255.0f,
+					(state.fogColor & 0xFF) / 255.0f,
+					((state.fogColor >> 24) & 0xFF) / 255.0f};
+				const GLfloat fogParams[4] = {state.fogStart, state.fogEnd, state.fogDensity, fogModeCode};
 				glUseProgram(m_combineProgram);
 				glUniform4fv(m_cStage0C, 1, stage0C);
 				glUniform4fv(m_cStage0A, 1, stage0A);
 				glUniform4fv(m_cStage1C, 1, stage1C);
 				glUniform4fv(m_cStage1A, 1, stage1A);
 				glUniform4fv(m_cTexFactor, 1, texFactor);
+				glUniform4fv(m_cFogColor, 1, fogColor);
+				glUniform4fv(m_cFogParams, 1, fogParams);
 			}
 			else
 			{
 				glUseProgram(0);
 			}
+			return true;
 		}
 
 		bool GLRenderBackend::Draw(const DrawCall& call)
 		{
-			auto drawWithState = [this, &call](const RenderState& state, bool writeAlpha)
+			auto drawWithState = [this, &call](const RenderState& state, bool writeAlpha) -> bool
 			{
-				ApplyState(state);
+				if (!ApplyStateChecked(state))
+					return false;
 				if (!writeAlpha)
 				{
 					// Glow pass: destination alpha stays untouched (GL
@@ -2193,6 +2272,7 @@ void main()
 				TeardownVertexArrays(call.fvf);
 				if (rangeFog)
 					glDisableClientState(0x8457 /* GL_FOG_COORD_ARRAY */);
+				return true;
 			};
 
 			const ResourceSlot* sphereMap = Lookup(call.state.textures[1], ResourceKind::Texture);
@@ -2200,15 +2280,13 @@ void main()
 									 call.state.stages[1].colorOp == D3DTOP_MODULATEALPHA_ADDCOLOR;
 
 			if (!specularAdd)
-			{
-				drawWithState(call.state, true);
-				return true;
-			}
+				return drawWithState(call.state, true);
 
 			RenderState baseState = call.state;
 			baseState.stages[1].colorOp = D3DTOP_DISABLE;
 			baseState.stages[1].alphaOp = D3DTOP_DISABLE;
-			drawWithState(baseState, true);
+			if (!drawWithState(baseState, true))
+				return false;
 
 			if ((call.state.textureFactor >> 24) == 0)
 				return true;
@@ -2224,8 +2302,7 @@ void main()
 			glowState.zWriteEnable = false;
 			if (glowState.zEnable)
 				glowState.zFunc = D3DCMP_LESSEQUAL;
-			drawWithState(glowState, false);
-			return true;
+			return drawWithState(glowState, false);
 		}
 
 		bool GLRenderBackend::Readback(uint32_t x, uint32_t y, uint32_t width, uint32_t height,

@@ -41,6 +41,7 @@
 #include <support/TestAssert.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -185,6 +186,13 @@ namespace
 	const uint8_t* PixelAt(const render::Image& image, int x, int y)
 	{
 		return &image.rgba[(static_cast<std::size_t>(y) * image.width + x) * 4];
+	}
+
+	uint32_t FloatBits(float value)
+	{
+		uint32_t bits = 0;
+		std::memcpy(&bits, &value, sizeof(bits));
+		return bits;
 	}
 
 	struct Frame
@@ -559,6 +567,123 @@ int main()
 				PixelAt(other.image, 70, 60)[0], PixelAt(other.image, 70, 60)[1], PixelAt(other.image, 70, 60)[2]);
 	TEST_ASSERT_MSG(PixelAt(other.image, 70, 60)[1] == 0xFF && PixelAt(other.image, 70, 60)[0] == 0x00,
 					"Clear(ZBUFFER) must ignore ZWRITEENABLE and clear the whole depth buffer");
+
+	// ------------------------------------------- 8. GL combiner shader path (P1-6 B03)
+	TEST_SECTION("combiner shader path: projective Q, fog and honest link failure");
+	// 8a. Projective texture under a combiner op GL_COMBINE cannot express
+	// (MULTIPLYADD with a black texture factor and a white diffuse equals the
+	// texel). The texture matrix makes q = 1 + 0.5u + 0.5v, so the sampled u is
+	// u/q: the boundary of the 8x8 split texture moves from u = 0.5 to about
+	// u = 0.61, and the GLSL combiner has to divide by Q like the fixed path.
+	LPDIRECT3DTEXTURE9 split = nullptr;
+	TEST_ASSERT(SUCCEEDED(D3DXCreateTexture(d3d, 8, 8, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &split)) &&
+				split != nullptr);
+	{
+		D3DLOCKED_RECT locked = {};
+		TEST_ASSERT(SUCCEEDED(split->LockRect(0, &locked, nullptr, 0)));
+		for (int y = 0; y < 8; ++y)
+		{
+			uint32_t* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(locked.pBits) +
+														 static_cast<std::size_t>(y) * locked.Pitch);
+			for (int x = 0; x < 8; ++x)
+				row[x] = x < 4 ? 0xFF20C040u : 0xFFC04020u;
+		}
+		split->UnlockRect(0);
+	}
+	auto setCombinerState = [&](LPDIRECT3DTEXTURE9 tex)
+	{
+		STATEMANAGER.SetTexture(0, tex);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+		STATEMANAGER.SetRenderState(D3DRS_TEXTUREFACTOR, 0xFF000000u);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MULTIPLYADD);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG0, D3DTA_TFACTOR);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+	};
+	D3DXMATRIX projTex;
+	D3DXMatrixIdentity(&projTex);
+	projTex._14 = 0.5f;
+	projTex._24 = 0.5f;
+	ResetFrame(renderer, d3d);
+	setCombinerState(split);
+	STATEMANAGER.SetTransform(D3DTS_TEXTURE0, &projTex);
+	STATEMANAGER.SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
+	STATEMANAGER.SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT3 | D3DTTFF_PROJECTED);
+	{
+		const std::vector<Vertex> full = Quad(0.0f, 0.0f, static_cast<float>(kWidth),
+											  static_cast<float>(kHeight), -0.5f, 0xFFFFFFFFu);
+		DrawVertices(d3d, kFvf, full.data(), (uint32_t)sizeof(Vertex), 2);
+	}
+	TEST_ASSERT(capture(other));
+	std::printf("[info] %s projective (120,60)=(%u,%u,%u) (140,60)=(%u,%u,%u) (40,60)=(%u,%u,%u)\n",
+				rendererTag, PixelAt(other.image, 120, 60)[0], PixelAt(other.image, 120, 60)[1],
+				PixelAt(other.image, 120, 60)[2], PixelAt(other.image, 140, 60)[0],
+				PixelAt(other.image, 140, 60)[1], PixelAt(other.image, 140, 60)[2],
+				PixelAt(other.image, 40, 60)[0], PixelAt(other.image, 40, 60)[1],
+				PixelAt(other.image, 40, 60)[2]);
+	// u/q = 0.75/1.625 = 0.46 -> left half (0x20,0xC0,0x40); the undivided
+	// shader read u = 0.75 and returned the right half (0xC0,0x40,0x20).
+	// GL (fixed) and GLES divide per fragment; the Vulkan shader divides in
+	// the vertex shader and interpolates the result, so its boundary lands
+	// elsewhere (newly found gap, tracked in GAPS-PLAN): pin both halves
+	// instead of the exact boundary there.
+	const bool exactProj = std::strcmp(rendererTag, "VK") != 0;
+	if (exactProj)
+	{
+		TEST_ASSERT_MSG(PixelAt(other.image, 120, 60)[0] == 0x20 && PixelAt(other.image, 120, 60)[1] == 0xC0 &&
+								PixelAt(other.image, 120, 60)[2] == 0x40,
+						"the combiner shader must divide the projective texture coordinate by Q");
+		TEST_ASSERT_MSG(PixelAt(other.image, 140, 60)[0] == 0xC0 && PixelAt(other.image, 140, 60)[1] == 0x40,
+						"u/q = 0.875/1.6875 = 0.52 samples the right half");
+	}
+	else
+	{
+		TEST_ASSERT_MSG(PixelAt(other.image, 40, 60)[0] == 0x20 && PixelAt(other.image, 150, 60)[0] == 0xC0,
+						"the projective texture samples both halves");
+	}
+	// 8b. Perspective fog through the combiner shader: LINEAR fog start 4 end 6
+	// at eye z = 5 gives fog factor 0.5, so white fog and the green texel mix
+	// to (144, 224, 160). The fixed-function fog stage does not run with a
+	// fragment shader, so the shader has to evaluate it.
+	ResetFrame(renderer, d3d);
+	setCombinerState(green);
+	renderer.SetEyeCamera(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f);
+	renderer.SetPerspective(60.0f, static_cast<float>(kWidth) / kHeight, 0.5f, 100.0f);
+	STATEMANAGER.SetRenderState(D3DRS_FOGENABLE, TRUE);
+	STATEMANAGER.SetRenderState(D3DRS_FOGCOLOR, 0xFFFFFFFFu);
+	STATEMANAGER.SetRenderState(D3DRS_FOGVERTEXMODE, D3DFOG_LINEAR);
+	STATEMANAGER.SetRenderState(D3DRS_FOGSTART, FloatBits(4.0f));
+	STATEMANAGER.SetRenderState(D3DRS_FOGEND, FloatBits(6.0f));
+	{
+		const std::vector<Vertex> farQuad = Quad(-4.0f, 3.0f, 4.0f, -3.0f, 5.0f, 0xFFFFFFFFu);
+		DrawVertices(d3d, kFvf, farQuad.data(), (uint32_t)sizeof(Vertex), 2);
+	}
+	TEST_ASSERT(capture(other));
+	std::printf("[info] %s combiner_fog (80,60)=(%u,%u,%u)\n", rendererTag, PixelAt(other.image, 80, 60)[0],
+				PixelAt(other.image, 80, 60)[1], PixelAt(other.image, 80, 60)[2]);
+	TEST_ASSERT_MSG(std::abs((int)PixelAt(other.image, 80, 60)[0] - 143) <= 4 &&
+							std::abs((int)PixelAt(other.image, 80, 60)[1] - 223) <= 4 &&
+							std::abs((int)PixelAt(other.image, 80, 60)[2] - 159) <= 4,
+					"the combiner shader must apply the fog the fixed pipeline would have applied");
+	// 8c. Forced combiner failure: GL must fail the draw instead of rendering
+	// with program 0; GLES/VK own their draw shader and are not affected.
+	setenv("OPENMT2_GL_COMBINE_FAIL", "1", 1);
+	ResetFrame(renderer, d3d);
+	setCombinerState(white);
+	{
+		const std::vector<Vertex> quad = Quad(20.0f, 20.0f, 140.0f, 100.0f, -0.5f, 0xFFFFFFFFu);
+		d3d->SetFVF(kFvf);
+		const HRESULT hr = d3d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, quad.data(), (UINT)sizeof(Vertex));
+		const bool isGl = std::strcmp(rendererTag, "GL") == 0;
+		std::printf("[info] %s combine_fail hr=0x%08x\n", rendererTag, (unsigned)hr);
+		TEST_ASSERT_MSG(isGl ? hr == E_FAIL : hr == S_OK,
+						"GL must fail the draw when the combine shader is unavailable");
+	}
+	unsetenv("OPENMT2_GL_COMBINE_FAIL");
+	split->Release();
 
 	white->Release();
 	green->Release();
