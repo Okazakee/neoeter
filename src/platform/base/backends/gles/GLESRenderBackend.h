@@ -97,6 +97,8 @@ namespace eterbase
 				mutable RenderCaps m_caps{};
 				mutable bool m_borderClampSupported = false;
 				mutable bool m_borderClampWarned = false;
+				mutable bool m_mirrorClampSupported = false;
+				mutable bool m_mirrorClampWarned = false;
 				uint32_t m_sampler0 = 0;
 				uint32_t m_sampler1 = 0;
 

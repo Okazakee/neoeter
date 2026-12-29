@@ -651,6 +651,7 @@ void main()
 
 			bool s3tc = false;
 			bool borderClamp = false;
+			bool mirrorClamp = false;
 			GLint numExtensions = 0;
 			glGetIntegerv(GL_NUM_EXTENSIONS, &numExtensions);
 			for (GLint i = 0; i < numExtensions; ++i)
@@ -662,8 +663,12 @@ void main()
 				if (std::strstr(name, "GL_EXT_texture_border_clamp") ||
 					std::strstr(name, "GL_OES_texture_border_clamp"))
 					borderClamp = true;
+				if (std::strstr(name, "GL_EXT_texture_mirror_clamp_to_edge") ||
+					std::strstr(name, "GL_OES_texture_mirror_clamp_to_edge"))
+					mirrorClamp = true;
 			}
 			m_borderClampSupported = borderClamp;
+			m_mirrorClampSupported = mirrorClamp;
 
 			m_caps.maxTextureSize = static_cast<uint32_t>(maxTexture);
 			m_caps.dxt1 = s3tc;
@@ -959,7 +964,8 @@ void main()
 					rgba[i * 4 + 0] = src[i * 4 + 2];
 					rgba[i * 4 + 1] = src[i * 4 + 1];
 					rgba[i * 4 + 2] = src[i * 4 + 0];
-					rgba[i * 4 + 3] = src[i * 4 + 3];
+					// X8R8G8B8 alpha bits are undefined: D3D9 samples it opaque.
+					rgba[i * 4 + 3] = (fmt == D3DFMT_X8R8G8B8) ? 255 : src[i * 4 + 3];
 				}
 				glTexImage2D(GL_TEXTURE_2D, (GLint)level, GL_RGBA, mipW, mipH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
 			}
@@ -1325,12 +1331,24 @@ void main()
 					std::fprintf(stderr,
 								 "[GLES] texture border clamp unsupported; D3DTADDRESS_BORDER falls back to clamp\n");
 				}
+				if (s.addressU == D3DTADDRESS_MIRRORONCE && !m_mirrorClampSupported && !m_mirrorClampWarned)
+				{
+					m_mirrorClampWarned = true;
+					std::fprintf(stderr,
+								 "[GLES] mirror clamp-to-edge unsupported; D3DTADDRESS_MIRRORONCE falls back to clamp\n");
+				}
 				GLint wrapS = GL_REPEAT;
 				if (s.addressU == D3DTADDRESS_CLAMP) wrapS = GL_CLAMP_TO_EDGE;
 				else if (borderU) wrapS = m_borderClampSupported ? 0x812D : GL_CLAMP_TO_EDGE;
+				else if (s.addressU == D3DTADDRESS_MIRROR) wrapS = 0x8370; // GL_MIRRORED_REPEAT
+				else if (s.addressU == D3DTADDRESS_MIRRORONCE)
+					wrapS = m_mirrorClampSupported ? 0x8743 /* GL_MIRROR_CLAMP_TO_EDGE_EXT */ : GL_CLAMP_TO_EDGE;
 				GLint wrapT = GL_REPEAT;
 				if (s.addressV == D3DTADDRESS_CLAMP) wrapT = GL_CLAMP_TO_EDGE;
 				else if (borderV) wrapT = m_borderClampSupported ? 0x812D : GL_CLAMP_TO_EDGE;
+				else if (s.addressV == D3DTADDRESS_MIRROR) wrapT = 0x8370; // GL_MIRRORED_REPEAT
+				else if (s.addressV == D3DTADDRESS_MIRRORONCE)
+					wrapT = m_mirrorClampSupported ? 0x8743 /* GL_MIRROR_CLAMP_TO_EDGE_EXT */ : GL_CLAMP_TO_EDGE;
 				const GLint mag = (s.magFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
 				GLint min;
 				if (hasMips)

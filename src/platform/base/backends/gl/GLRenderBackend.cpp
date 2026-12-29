@@ -932,6 +932,12 @@ void main()
 			const GLubyte* extensions = glGetString(GL_EXTENSIONS);
 			const char* ext = extensions ? reinterpret_cast<const char*>(extensions) : "";
 			const bool s3tc = std::strstr(ext, "GL_EXT_texture_compression_s3tc") != nullptr;
+			GLint majorVersion = 0, minorVersion = 0;
+			glGetIntegerv(GL_MAJOR_VERSION, &majorVersion);
+			glGetIntegerv(GL_MINOR_VERSION, &minorVersion);
+			m_mirrorClampSupported =
+				std::strstr(ext, "GL_ARB_texture_mirror_clamp_to_edge") != nullptr ||
+				majorVersion > 4 || (majorVersion == 4 && minorVersion >= 4);
 
 			m_caps.maxTextureSize = static_cast<uint32_t>(maxTexture);
 			m_caps.dxt1 = s3tc;
@@ -1130,6 +1136,22 @@ void main()
 					rgba[i] = ((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)g << 8) | r;
 				}
 				glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, mipW, mipH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+			}
+			else if (fmt == D3DFMT_X8R8G8B8)
+			{
+				// X8R8G8B8 has undefined alpha bits: D3D9 samples it as opaque.
+				std::vector<uint8_t> rgba((size_t)mipW * mipH * 4, 255);
+				const uint8_t* src = static_cast<const uint8_t*>(data);
+				const size_t count = std::min((size_t)mipW * mipH, dataSize / 4);
+				for (size_t i = 0; i < count; ++i)
+				{
+					rgba[i * 4 + 0] = src[i * 4 + 2];
+					rgba[i * 4 + 1] = src[i * 4 + 1];
+					rgba[i * 4 + 2] = src[i * 4 + 0];
+					rgba[i * 4 + 3] = 255;
+				}
+				glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, mipW, mipH, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+							 rgba.data());
 			}
 			else
 			{
@@ -1849,9 +1871,15 @@ void main()
 				GLint wrapS = GL_REPEAT;
 				if (sampler.addressU == D3DTADDRESS_CLAMP) wrapS = GL_CLAMP_TO_EDGE;
 				else if (sampler.addressU == D3DTADDRESS_BORDER) wrapS = GL_CLAMP_TO_BORDER;
+				else if (sampler.addressU == D3DTADDRESS_MIRROR) wrapS = 0x8370; // GL_MIRRORED_REPEAT
+				else if (sampler.addressU == D3DTADDRESS_MIRRORONCE)
+					wrapS = m_mirrorClampSupported ? 0x8743 /* GL_MIRROR_CLAMP_TO_EDGE */ : GL_CLAMP_TO_EDGE;
 				GLint wrapT = GL_REPEAT;
 				if (sampler.addressV == D3DTADDRESS_CLAMP) wrapT = GL_CLAMP_TO_EDGE;
 				else if (sampler.addressV == D3DTADDRESS_BORDER) wrapT = GL_CLAMP_TO_BORDER;
+				else if (sampler.addressV == D3DTADDRESS_MIRROR) wrapT = 0x8370; // GL_MIRRORED_REPEAT
+				else if (sampler.addressV == D3DTADDRESS_MIRRORONCE)
+					wrapT = m_mirrorClampSupported ? 0x8743 /* GL_MIRROR_CLAMP_TO_EDGE */ : GL_CLAMP_TO_EDGE;
 				const GLint mag = (sampler.magFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
 				GLint min;
 				if (hasMips)

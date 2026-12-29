@@ -88,7 +88,7 @@ namespace eterbase
 				bool m_samplerInit = false;
 				bool m_samplerObjects = false;
 				uint32_t m_sampler[2] = {0, 0};
-				bool m_mirrorClampSupported = false;
+				mutable bool m_mirrorClampSupported = false;
 				uint32_t m_dofProgram = 0;
 				bool m_dofProgramTried = false;
 				int m_dofSceneTexture = -1;

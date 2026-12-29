@@ -721,6 +721,8 @@ namespace eterbase
 				std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint64_t>, VkDescriptorSet> textureSets;
 				std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint64_t>, VkDescriptorSet> textureSets1;
 				bool customBorderSupported = false;
+				bool mirrorClampSupported = false;
+				bool mirrorClampWarned = false;
 				VkShaderModule vertModule = VK_NULL_HANDLE;
 				VkShaderModule fragModule = VK_NULL_HANDLE;
 
@@ -1809,6 +1811,20 @@ namespace eterbase
 						if (mode == D3DTADDRESS_BORDER)
 							return customBorderSupported ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER
 														 : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+						if (mode == D3DTADDRESS_MIRROR) return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+						if (mode == D3DTADDRESS_MIRRORONCE)
+						{
+							if (mirrorClampSupported)
+								return VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE;
+							if (!mirrorClampWarned)
+							{
+								mirrorClampWarned = true;
+								std::fprintf(stderr,
+											 "[VK] VK_KHR_sampler_mirror_clamp_to_edge unavailable; "
+											 "D3DTADDRESS_MIRRORONCE falls back to clamp\n");
+							}
+							return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+						}
 						return VK_SAMPLER_ADDRESS_MODE_REPEAT;
 					};
 					VkSamplerCreateInfo info{};
@@ -2203,11 +2219,18 @@ namespace eterbase
 						vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &deviceExtensionCount,
 															 deviceExtensionProps.data());
 					bool hasCustomBorder = false;
+					bool hasMirrorClamp = false;
 					for (const VkExtensionProperties& prop : deviceExtensionProps)
 					{
 						if (std::strcmp(prop.extensionName, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME) == 0)
 							hasCustomBorder = true;
+						if (std::strcmp(prop.extensionName,
+										VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME) == 0)
+							hasMirrorClamp = true;
 					}
+					mirrorClampSupported = hasMirrorClamp;
+					if (hasMirrorClamp)
+						deviceExtensions.push_back(VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME);
 					if (hasCustomBorder)
 					{
 						vkGetPhysicalDeviceFeatures2(physicalDevice, &availableFeatures);

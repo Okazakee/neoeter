@@ -1118,6 +1118,77 @@ namespace
 		return ok;
 	}
 
+	// G3.4: D3DTADDRESS_MIRROR vs MIRRORONCE on the same stripe texture.
+	// Left quad uses MIRROR (u=1.75 mirrors back to 0.25 -> column 0), right
+	// quad uses MIRRORONCE (u=1.75 clamps to the edge -> column 3).
+	void SceneTextureMirror(Renderer& renderer)
+	{
+		Ortho(renderer);
+		const uint32_t cols[4] = {
+			D3DCOLOR_ARGB(255, 120, 20, 20), D3DCOLOR_ARGB(255, 20, 120, 20),
+			D3DCOLOR_ARGB(255, 20, 20, 120), D3DCOLOR_ARGB(255, 120, 120, 20)};
+		std::vector<uint32_t> pixels(4 * 4);
+		for (int y = 0; y < 4; ++y)
+			for (int x = 0; x < 4; ++x)
+				pixels[(size_t)y * 4 + x] = cols[x];
+		LPDIRECT3DTEXTURE9 texture = CreateTexture(renderer.Device(), 4, 4, pixels);
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_MIRROR);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_MIRROR);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(0.0f, 10.0f, 76.0f, 80.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 2.5f, 1.0f));
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_MIRRORONCE);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_MIRRORONCE);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(84.0f, 10.0f, 160.0f, 80.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 2.5f, 1.0f));
+		UnbindTexture(texture);
+	}
+
+	bool VerifyTextureMirror(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "mirror/wrap_back_col0", 60, 40, 120, 20, 20, 255, 2);
+		ok &= ProbePixelBytes(image, "mirroronce/clamped_col3", 137, 40, 120, 120, 20, 255, 2);
+		ok &= ProbePixelBytes(image, "mirror/interior_col1", 9, 40, 20, 120, 20, 255, 2);
+		ok &= ProbePixelBytes(image, "mirroronce/interior_col1", 93, 40, 20, 120, 20, 255, 2);
+		return ok;
+	}
+
+	// G3.4: D3DFMT_X8R8G8B8 has undefined alpha bits; D3D9 samples it opaque.
+	// The alpha byte is 0 in the source; drawing with SRCALPHA blending over
+	// white must still produce the opaque texel colour.
+	void SceneTextureX8R8G8B8(Renderer& renderer)
+	{
+		Ortho(renderer);
+		renderer.Device()->Clear(0, nullptr, D3DCLEAR_TARGET,
+								 D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 0);
+		const uint32_t pixel = D3DCOLOR_ARGB(0, 40, 200, 90);
+		std::vector<uint32_t> pixels(4 * 4, pixel);
+		LPDIRECT3DTEXTURE9 texture = CreateTextureRaw(renderer.Device(), 4, 4, 1, D3DFMT_X8R8G8B8,
+													   pixels.data(), pixels.size() * 4);
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+		STATEMANAGER.SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(20.0f, 20.0f, 60.0f, 60.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+		UnbindTexture(texture);
+	}
+
+	bool VerifyTextureX8R8G8B8(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "x8r8g8b8/opaque_alpha", 40, 40, 40, 200, 90, 255, 2);
+		return ok;
+	}
+
 	// G3.2: DXT1/DXT3/DXT5 decode parity. Synthetic blocks pin the endpoint
 	// expansion, the 4-colour rounding (Mesa uses 8-bit fixed weights), the
 	// 3-colour punch-through case, DXT3 explicit alpha and DXT5 alpha ramps in
@@ -2325,6 +2396,8 @@ namespace
 		{"texture_sampler_order", SceneTextureSamplerOrder, VerifyTextureSamplerCache},
 		{"texture_stage_samplers", SceneTextureStageSamplers, VerifyTextureStageSamplers},
 		{"texture_mipfilter_nomips", SceneTextureMipFilterNoMips, VerifyTextureMipFilterNoMips},
+		{"texture_mirror", SceneTextureMirror, VerifyTextureMirror},
+		{"texture_x8r8g8b8", SceneTextureX8R8G8B8, VerifyTextureX8R8G8B8},
 		{"texture_border", SceneTextureBorder, VerifyTextureBorder},
 		{"texture_mip", SceneTextureMip},
 		{"incremental_state", SceneIncrementalState},
