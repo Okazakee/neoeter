@@ -494,20 +494,22 @@ namespace eterbase
 					uint32_t texOffset;
 					uint32_t texOffset1;
 					uint32_t normalOffset;
+					uint32_t colorFormat;  // VkFormat of the colour attachment (pipeline compatibility)
+					uint32_t hasDepth;     // 1 when the render pass carries a depth attachment
 
 					bool operator<(const PipelineKey& o) const
 					{
 						return std::tie(blendEnable, srcBlend, dstBlend, depthEnable, depthWrite, depthFunc,
-										cullMode, topology, hasColor, hasTexCoord, hasTexCoord1, hasNormal, posRHW,
-										targetFormat, flipWinding, alphaWrite, stride, colorOffset, texOffset,
-										texOffset1, normalOffset) <
+											cullMode, topology, hasColor, hasTexCoord, hasTexCoord1, hasNormal, posRHW,
+											targetFormat, flipWinding, alphaWrite, stride, colorOffset, texOffset,
+											texOffset1, normalOffset, colorFormat, hasDepth) <
 							   std::tie(o.blendEnable, o.srcBlend, o.dstBlend, o.depthEnable, o.depthWrite,
-										o.depthFunc, o.cullMode, o.topology, o.hasColor, o.hasTexCoord,
-										o.hasTexCoord1, o.hasNormal, o.posRHW, o.targetFormat, o.flipWinding,
-										o.alphaWrite, o.stride, o.colorOffset, o.texOffset, o.texOffset1,
-										o.normalOffset);
+											o.depthFunc, o.cullMode, o.topology, o.hasColor, o.hasTexCoord,
+											o.hasTexCoord1, o.hasNormal, o.posRHW, o.targetFormat, o.flipWinding,
+											o.alphaWrite, o.stride, o.colorOffset, o.texOffset, o.texOffset1,
+											o.normalOffset, o.colorFormat, o.hasDepth);
 					}
-			};
+					};
 
 			struct TextureResource
 			{
@@ -518,6 +520,7 @@ namespace eterbase
 					uint32_t height = 0;
 					uint32_t mipLevels = 1;
 					bool hasMips = false;
+					VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
 					// Converted RGBA8 levels kept until FinalizeTexture knows the
 					// full mip chain (the image is recreated with mipLevels levels).
 					struct Level
@@ -535,6 +538,9 @@ namespace eterbase
 					VkImage image = VK_NULL_HANDLE;
 					VkDeviceMemory memory = VK_NULL_HANDLE;
 					VkImageView view = VK_NULL_HANDLE;
+					uint32_t width = 0;
+					uint32_t height = 0;
+					VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
 			};
 
 			enum class ResourceKind : uint32_t
@@ -575,6 +581,18 @@ namespace eterbase
 				// Offscreen default target.
 				uint32_t targetWidth = 0;
 				uint32_t targetHeight = 0;
+				VkImageLayout offscreenColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+				VkImageLayout offscreenDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+				// Desired render target (D3D render-target state).
+				enum class TargetKind : uint32_t { Default = 0, Texture = 1, Incomplete = 2 };
+				enum class DepthAttach : uint32_t { None = 0, Default = 1, Resource = 2 };
+				TargetKind targetKind = TargetKind::Default;
+				uint32_t targetColorId = 0;
+				uint32_t targetColorGen = 0;
+				DepthAttach targetDepth = DepthAttach::Default;
+				uint32_t targetDepthId = 0;
+				uint32_t targetDepthGen = 0;
 
 				// Presentation target (optional swapchain attached by the window layer).
 				std::vector<std::string> instanceExtensions;
@@ -584,11 +602,10 @@ namespace eterbase
 				VkExtent2D swapExtent{0, 0};
 				std::vector<VkImage> swapImages;
 				std::vector<VkImageView> swapViews;
-				std::vector<VkFramebuffer> swapFramebuffers;
 				VkImage swapDepthImage = VK_NULL_HANDLE;
 				VkDeviceMemory swapDepthMemory = VK_NULL_HANDLE;
 				VkImageView swapDepthView = VK_NULL_HANDLE;
-				VkRenderPass swapRenderPass = VK_NULL_HANDLE;
+				VkImageLayout swapDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 				VkSemaphore imageAvailable = VK_NULL_HANDLE;
 				VkSemaphore renderFinished = VK_NULL_HANDLE;
 				uint32_t swapImageIndex = 0;
@@ -597,14 +614,34 @@ namespace eterbase
 				bool swapAcquired = false;
 				bool presenting = false;
 				bool swapchainDirty = false;
-				// Current colour target: the offscreen image or the acquired swapchain image.
+				// Resolved current colour target (updated when a render pass begins).
 				VkImage curColorImage = VK_NULL_HANDLE;
 				VkImageView curColorView = VK_NULL_HANDLE;
 				VkFramebuffer curFramebuffer = VK_NULL_HANDLE;
 				VkRenderPass curRenderPass = VK_NULL_HANDLE;
+				VkImageLayout curColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 				bool curBgra = false;
+				bool curOnSwapchain = false;
+				bool curHasDepth = false;
+				VkFormat curColorFormat = VK_FORMAT_UNDEFINED;
 				uint32_t curWidth = 0;
 				uint32_t curHeight = 0;
+				// Active render pass identity (for target-switch detection and cleanup).
+				VkImageView activeColorView = VK_NULL_HANDLE;
+				VkImageView activeDepthView = VK_NULL_HANDLE;
+				VkRenderPass activeRenderPass = VK_NULL_HANDLE;
+				uint32_t activeWidth = 0;
+				uint32_t activeHeight = 0;
+				bool activeColorIsResource = false;
+				bool activeColorIsOffscreen = false;
+				uint32_t activeColorId = 0;
+				uint32_t activeColorGen = 0;
+				bool activeDepthIsResource = false;
+				bool activeDepthSampleable = false;
+				bool activeDepthIsOffscreen = false;
+				bool activeDepthIsSwap = false;
+				uint32_t activeDepthId = 0;
+				uint32_t activeDepthGen = 0;
 				VkFormat colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
 				VkFormat depthFormat = VK_FORMAT_D32_SFLOAT;
 				VkImage colorImage = VK_NULL_HANDLE;
@@ -613,8 +650,26 @@ namespace eterbase
 				VkImage depthImage = VK_NULL_HANDLE;
 				VkDeviceMemory depthMemory = VK_NULL_HANDLE;
 				VkImageView depthView = VK_NULL_HANDLE;
-				VkRenderPass renderPass = VK_NULL_HANDLE;
-				VkFramebuffer framebuffer = VK_NULL_HANDLE;
+
+				// Render pass / framebuffer caches keyed on attachment identity and
+				// dimensions (two differently sized targets alternate per frame).
+				struct FramebufferKey
+				{
+						uint32_t colorFormat = 0;
+						uint32_t depthFormat = 0;
+						VkImageView colorView = VK_NULL_HANDLE;
+						VkImageView depthView = VK_NULL_HANDLE;
+						uint32_t width = 0;
+						uint32_t height = 0;
+						bool operator<(const FramebufferKey& o) const
+						{
+							return std::tie(colorFormat, depthFormat, colorView, depthView, width, height) <
+								   std::tie(o.colorFormat, o.depthFormat, o.colorView, o.depthView, o.width, o.height);
+						}
+				};
+				std::map<std::pair<uint32_t, uint32_t>, VkRenderPass> renderPasses;
+				std::map<FramebufferKey, VkFramebuffer> framebuffers;
+				std::vector<VkFramebuffer> pendingFramebuffers;
 
 				// Readback staging.
 				VkBuffer stagingBuffer = VK_NULL_HANDLE;
@@ -714,6 +769,10 @@ namespace eterbase
 								 VkImageAspectFlags aspect, VkImage& image, VkDeviceMemory& memory,
 								 VkImageView& view, uint32_t mipLevels = 1)
 				{
+					image = VK_NULL_HANDLE;
+					memory = VK_NULL_HANDLE;
+					view = VK_NULL_HANDLE;
+					if (width == 0 || height == 0) return false;
 					VkImageCreateInfo info{};
 					info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 					info.imageType = VK_IMAGE_TYPE_2D;
@@ -727,7 +786,10 @@ namespace eterbase
 					info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 					info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 					if (vkCreateImage(device, &info, nullptr, &image) != VK_SUCCESS)
+					{
+						image = VK_NULL_HANDLE;
 						return false;
+					}
 					VkMemoryRequirements req{};
 					vkGetImageMemoryRequirements(device, image, &req);
 					VkMemoryAllocateInfo alloc{};
@@ -736,9 +798,20 @@ namespace eterbase
 					alloc.memoryTypeIndex = FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 					if (alloc.memoryTypeIndex == UINT32_MAX ||
 						vkAllocateMemory(device, &alloc, nullptr, &memory) != VK_SUCCESS)
+					{
+						vkDestroyImage(device, image, nullptr);
+						image = VK_NULL_HANDLE;
+						memory = VK_NULL_HANDLE;
 						return false;
+					}
 					if (vkBindImageMemory(device, image, memory, 0) != VK_SUCCESS)
+					{
+						vkFreeMemory(device, memory, nullptr);
+						vkDestroyImage(device, image, nullptr);
+						image = VK_NULL_HANDLE;
+						memory = VK_NULL_HANDLE;
 						return false;
+					}
 					VkImageViewCreateInfo viewInfo{};
 					viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
 					viewInfo.image = image;
@@ -747,7 +820,16 @@ namespace eterbase
 					viewInfo.subresourceRange.aspectMask = aspect;
 					viewInfo.subresourceRange.levelCount = mipLevels;
 					viewInfo.subresourceRange.layerCount = 1;
-					return vkCreateImageView(device, &viewInfo, nullptr, &view) == VK_SUCCESS;
+					if (vkCreateImageView(device, &viewInfo, nullptr, &view) != VK_SUCCESS)
+					{
+						vkFreeMemory(device, memory, nullptr);
+						vkDestroyImage(device, image, nullptr);
+						image = VK_NULL_HANDLE;
+						memory = VK_NULL_HANDLE;
+						view = VK_NULL_HANDLE;
+						return false;
+					}
+					return true;
 				}
 
 				void CmdTransition(VkCommandBuffer commandBuffer, VkImage image, VkImageAspectFlags aspect,
@@ -783,39 +865,76 @@ namespace eterbase
 					VkCommandBufferBeginInfo begin{};
 					begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 					begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-					vkBeginCommandBuffer(oneTime, &begin);
+					if (vkBeginCommandBuffer(oneTime, &begin) != VK_SUCCESS)
+					{
+						vkFreeCommandBuffers(device, commandPool, 1, &oneTime);
+						return false;
+					}
 					record(oneTime);
-					vkEndCommandBuffer(oneTime);
+					if (vkEndCommandBuffer(oneTime) != VK_SUCCESS)
+					{
+						vkFreeCommandBuffers(device, commandPool, 1, &oneTime);
+						return false;
+					}
 					VkSubmitInfo submit{};
 					submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 					submit.commandBufferCount = 1;
 					submit.pCommandBuffers = &oneTime;
 					const VkResult result = vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE);
+					VkResult waitResult = VK_SUCCESS;
 					if (result == VK_SUCCESS)
-						vkQueueWaitIdle(queue);
+						waitResult = vkQueueWaitIdle(queue);
 					vkFreeCommandBuffers(device, commandPool, 1, &oneTime);
-					return result == VK_SUCCESS;
+					if (result != VK_SUCCESS || waitResult != VK_SUCCESS)
+					{
+						std::fprintf(stderr, "[VK] one-time submission failed (submit=%d wait=%d)\n",
+									 (int)result, (int)waitResult);
+						return false;
+					}
+					return true;
 				}
 
 				void DestroyOffscreen()
 				{
-					if (framebuffer) { vkDestroyFramebuffer(device, framebuffer, nullptr); framebuffer = VK_NULL_HANDLE; }
-					if (renderPass) { vkDestroyRenderPass(device, renderPass, nullptr); renderPass = VK_NULL_HANDLE; }
-					if (colorView) { vkDestroyImageView(device, colorView, nullptr); colorView = VK_NULL_HANDLE; }
+					if (colorView) { DropFramebuffersForView(colorView); vkDestroyImageView(device, colorView, nullptr); colorView = VK_NULL_HANDLE; }
 					if (colorImage) { vkDestroyImage(device, colorImage, nullptr); colorImage = VK_NULL_HANDLE; }
 					if (colorMemory) { vkFreeMemory(device, colorMemory, nullptr); colorMemory = VK_NULL_HANDLE; }
-					if (depthView) { vkDestroyImageView(device, depthView, nullptr); depthView = VK_NULL_HANDLE; }
+					if (depthView) { DropFramebuffersForView(depthView); vkDestroyImageView(device, depthView, nullptr); depthView = VK_NULL_HANDLE; }
 					if (depthImage) { vkDestroyImage(device, depthImage, nullptr); depthImage = VK_NULL_HANDLE; }
 					if (depthMemory) { vkFreeMemory(device, depthMemory, nullptr); depthMemory = VK_NULL_HANDLE; }
 					targetWidth = 0;
 					targetHeight = 0;
+					offscreenColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+					offscreenDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 				}
 
-				bool EnsureRenderPass(VkFormat format, VkRenderPass& target)
+				void DropFramebuffersForView(VkImageView view)
 				{
-					if (target) return true;
+					if (!view) return;
+					for (auto it = framebuffers.begin(); it != framebuffers.end();)
+					{
+						if (it->first.colorView == view || it->first.depthView == view)
+						{
+							if (cmdRecording)
+								pendingFramebuffers.push_back(it->second);
+							else
+								vkDestroyFramebuffer(device, it->second, nullptr);
+							it = framebuffers.erase(it);
+						}
+						else
+							++it;
+					}
+				}
+
+				VkRenderPass GetRenderPass(VkFormat colorFormat, VkFormat format)
+				{
+					const std::pair<uint32_t, uint32_t> key{(uint32_t)colorFormat, (uint32_t)format};
+					auto it = renderPasses.find(key);
+					if (it != renderPasses.end()) return it->second;
+
+					const bool hasDepth = format != VK_FORMAT_UNDEFINED;
 					VkAttachmentDescription attachments[2]{};
-					attachments[0].format = format;
+					attachments[0].format = colorFormat;
 					attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
 					attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
 					attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -823,15 +942,17 @@ namespace eterbase
 					attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 					attachments[0].initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 					attachments[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-
-					attachments[1].format = depthFormat;
-					attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
-					attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-					attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-					attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-					attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-					attachments[1].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-					attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+					if (hasDepth)
+					{
+						attachments[1].format = format;
+						attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
+						attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+						attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+						attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+						attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+						attachments[1].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+						attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+					}
 
 					VkAttachmentReference colorRef{};
 					colorRef.attachment = 0;
@@ -844,15 +965,17 @@ namespace eterbase
 					subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
 					subpass.colorAttachmentCount = 1;
 					subpass.pColorAttachments = &colorRef;
-					subpass.pDepthStencilAttachment = &depthRef;
+					subpass.pDepthStencilAttachment = hasDepth ? &depthRef : nullptr;
 
 					VkSubpassDependency dependency{};
 					dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
 					dependency.dstSubpass = 0;
 					dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-											  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+											  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+											  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
 					dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-											  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+											  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+											  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
 					dependency.srcAccessMask = 0;
 					dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
 											   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
@@ -861,24 +984,314 @@ namespace eterbase
 
 					VkRenderPassCreateInfo rpInfo{};
 					rpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-					rpInfo.attachmentCount = 2;
+					rpInfo.attachmentCount = hasDepth ? 2u : 1u;
 					rpInfo.pAttachments = attachments;
 					rpInfo.subpassCount = 1;
 					rpInfo.pSubpasses = &subpass;
 					rpInfo.dependencyCount = 1;
 					rpInfo.pDependencies = &dependency;
-					if (vkCreateRenderPass(device, &rpInfo, nullptr, &target) != VK_SUCCESS)
+					VkRenderPass pass = VK_NULL_HANDLE;
+					if (vkCreateRenderPass(device, &rpInfo, nullptr, &pass) != VK_SUCCESS)
 					{
 						std::fprintf(stderr, "[VK] failed to create the render pass\n");
-						return false;
+						return VK_NULL_HANDLE;
 					}
-					return true;
+					renderPasses[key] = pass;
+					return pass;
+				}
+
+				VkFramebuffer GetFramebuffer(VkFormat colorFormat, VkFormat format, VkImageView colorView,
+											 VkImageView depthView, uint32_t width, uint32_t height)
+				{
+					FramebufferKey key{};
+					key.colorFormat = (uint32_t)colorFormat;
+					key.depthFormat = (uint32_t)format;
+					key.colorView = colorView;
+					key.depthView = depthView;
+					key.width = width;
+					key.height = height;
+					auto it = framebuffers.find(key);
+					if (it != framebuffers.end()) return it->second;
+					VkRenderPass pass = GetRenderPass(colorFormat, format);
+					if (!pass) return VK_NULL_HANDLE;
+					VkImageView views[2] = {colorView, depthView};
+					VkFramebufferCreateInfo fbInfo{};
+					fbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+					fbInfo.renderPass = pass;
+					fbInfo.attachmentCount = depthView ? 2u : 1u;
+					fbInfo.pAttachments = views;
+					fbInfo.width = width;
+					fbInfo.height = height;
+					fbInfo.layers = 1;
+					VkFramebuffer fb = VK_NULL_HANDLE;
+					if (vkCreateFramebuffer(device, &fbInfo, nullptr, &fb) != VK_SUCCESS)
+					{
+						std::fprintf(stderr, "[VK] failed to create the framebuffer\n");
+						return VK_NULL_HANDLE;
+					}
+					framebuffers[key] = fb;
+					return fb;
+				}
+
+				static VkPipelineStageFlags StageForLayout(VkImageLayout layout)
+				{
+					switch (layout)
+					{
+						case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+							return VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+						case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+							return VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+								   VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+						case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+							return VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+						case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+						case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+							return VK_PIPELINE_STAGE_TRANSFER_BIT;
+						case VK_IMAGE_LAYOUT_UNDEFINED:
+							return VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+						case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:
+							return VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+						default:
+							return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+					}
+				}
+
+				static VkAccessFlags AccessForLayout(VkImageLayout layout)
+				{
+					switch (layout)
+					{
+						case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+							return VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+						case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+							return VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+								   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+						case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+							return VK_ACCESS_SHADER_READ_BIT;
+						case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+							return VK_ACCESS_TRANSFER_READ_BIT;
+						case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+							return VK_ACCESS_TRANSFER_WRITE_BIT;
+						case VK_IMAGE_LAYOUT_UNDEFINED:
+							return 0;
+						default:
+							return VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+					}
+				}
+
+				void CmdTransitionTracked(VkImage image, VkImageAspectFlags aspect, VkImageLayout& tracked,
+										  VkImageLayout newLayout, uint32_t levels = 1)
+				{
+					if (tracked == newLayout) return;
+					if (!cmdRecording)
+					{
+						tracked = newLayout;
+						return;
+					}
+					const VkImageLayout oldLayout = tracked;
+					VkPipelineStageFlags srcStage = StageForLayout(oldLayout);
+					VkPipelineStageFlags dstStage = StageForLayout(newLayout);
+					VkAccessFlags srcAccess = AccessForLayout(oldLayout);
+					VkAccessFlags dstAccess = AccessForLayout(newLayout);
+					if (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+					{
+						srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+						srcAccess = 0;
+					}
+					if (newLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+					{
+						dstStage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+						dstAccess = 0;
+					}
+					CmdTransition(cmd, image, aspect, oldLayout, newLayout, srcAccess, dstAccess,
+								  srcStage, dstStage, levels);
+					tracked = newLayout;
+				}
+
+				ResourceSlot* LookupById(uint32_t id, uint32_t generation, ResourceKind kind)
+				{
+					RenderHandle handle{id, generation};
+					return Lookup(handle, kind);
+				}
+
+				ResourceSlot* LookupAnyDepth(uint32_t id, uint32_t generation)
+				{
+					ResourceSlot* slot = LookupById(id, generation, ResourceKind::DepthStencil);
+					if (!slot) slot = LookupById(id, generation, ResourceKind::DepthTexture);
+					return slot;
+				}
+
+				struct ResolvedTarget
+				{
+						bool valid = false;
+						bool incomplete = false;
+						bool swap = false;
+						VkImage colorImage = VK_NULL_HANDLE;
+						VkImageView colorView = VK_NULL_HANDLE;
+						VkFormat colorFormat = VK_FORMAT_UNDEFINED;
+						VkImage depthImage = VK_NULL_HANDLE;
+						VkImageView depthView = VK_NULL_HANDLE;
+						bool depthSampleable = false;
+						bool colorIsResource = false;
+						bool colorIsOffscreen = false;
+						uint32_t colorId = 0;
+						uint32_t colorGen = 0;
+						bool depthIsResource = false;
+						bool depthIsOffscreen = false;
+						bool depthIsSwap = false;
+						uint32_t depthId = 0;
+						uint32_t depthGen = 0;
+						uint32_t width = 0;
+						uint32_t height = 0;
+						bool bgra = false;
+				};
+
+				bool ResolveTarget(ResolvedTarget& t)
+				{
+					t = ResolvedTarget{};
+					if (targetKind == TargetKind::Incomplete)
+					{
+						t.valid = true;
+						t.incomplete = true;
+						return true;
+					}
+					if (targetKind == TargetKind::Texture)
+					{
+						ResourceSlot* slot = LookupById(targetColorId, targetColorGen, ResourceKind::Texture);
+						if (!slot)
+						{
+							// The bound colour resource was destroyed: restore the default target.
+							targetKind = TargetKind::Default;
+							targetDepth = DepthAttach::Default;
+						}
+						else if (!slot->texture.image || !slot->texture.view ||
+								 slot->texture.width == 0 || slot->texture.height == 0)
+						{
+							t.valid = true;
+							t.incomplete = true;
+							return true;
+						}
+						else
+						{
+							t.valid = true;
+							t.colorImage = slot->texture.image;
+							t.colorView = slot->texture.view;
+							t.colorFormat = colorFormat;
+							t.width = slot->texture.width;
+							t.height = slot->texture.height;
+							t.colorIsResource = true;
+							t.colorId = targetColorId;
+							t.colorGen = targetColorGen;
+							if (targetDepth == DepthAttach::Resource)
+							{
+								ResourceSlot* d = LookupAnyDepth(targetDepthId, targetDepthGen);
+								if (d && d->depth.image && d->depth.view)
+								{
+									if (d->depth.width != t.width || d->depth.height != t.height)
+									{
+										t.incomplete = true;
+										return true;
+									}
+									t.depthImage = d->depth.image;
+									t.depthView = d->depth.view;
+									t.depthSampleable = d->kind == ResourceKind::DepthTexture;
+									t.depthIsResource = true;
+									t.depthId = targetDepthId;
+									t.depthGen = targetDepthGen;
+								}
+							}
+							return true;
+						}
+					}
+					if (presenting && swapchain && swapImageIndex < swapViews.size())
+					{
+						t.valid = true;
+						t.swap = true;
+						t.colorImage = swapImages[swapImageIndex];
+						t.colorView = swapViews[swapImageIndex];
+						t.colorFormat = swapFormat;
+						t.width = swapExtent.width;
+						t.height = swapExtent.height;
+						t.bgra = swapFormat == VK_FORMAT_B8G8R8A8_UNORM || swapFormat == VK_FORMAT_B8G8R8A8_SRGB;
+						if (targetDepth == DepthAttach::Resource)
+						{
+							ResourceSlot* d = LookupAnyDepth(targetDepthId, targetDepthGen);
+							if (d && d->depth.image && d->depth.view)
+							{
+								if (d->depth.width != t.width || d->depth.height != t.height)
+								{
+									t.incomplete = true;
+									return true;
+								}
+								t.depthImage = d->depth.image;
+								t.depthView = d->depth.view;
+								t.depthSampleable = d->kind == ResourceKind::DepthTexture;
+								t.depthIsResource = true;
+								t.depthId = targetDepthId;
+								t.depthGen = targetDepthGen;
+							}
+							else if (swapDepthView)
+							{
+								t.depthImage = swapDepthImage;
+								t.depthView = swapDepthView;
+								t.depthIsSwap = true;
+							}
+						}
+						else if (swapDepthView)
+						{
+							t.depthImage = swapDepthImage;
+							t.depthView = swapDepthView;
+							t.depthIsSwap = true;
+						}
+						return true;
+					}
+					if (colorImage && colorView && targetWidth > 0 && targetHeight > 0)
+					{
+						t.valid = true;
+						t.colorImage = colorImage;
+						t.colorView = colorView;
+						t.colorFormat = colorFormat;
+						t.width = targetWidth;
+						t.height = targetHeight;
+						t.colorIsOffscreen = true;
+						if (targetDepth == DepthAttach::Resource)
+						{
+							ResourceSlot* d = LookupAnyDepth(targetDepthId, targetDepthGen);
+							if (d && d->depth.image && d->depth.view)
+							{
+								if (d->depth.width != t.width || d->depth.height != t.height)
+								{
+									t.incomplete = true;
+									return true;
+								}
+								t.depthImage = d->depth.image;
+								t.depthView = d->depth.view;
+								t.depthSampleable = d->kind == ResourceKind::DepthTexture;
+								t.depthIsResource = true;
+								t.depthId = targetDepthId;
+								t.depthGen = targetDepthGen;
+							}
+							else if (depthView)
+							{
+								t.depthImage = depthImage;
+								t.depthView = depthView;
+								t.depthIsOffscreen = true;
+							}
+						}
+						else if (depthView)
+						{
+							t.depthImage = depthImage;
+							t.depthView = depthView;
+							t.depthIsOffscreen = true;
+						}
+						return true;
+					}
+					return false;
 				}
 
 				bool EnsureOffscreen(uint32_t width, uint32_t height)
 				{
 					if (width == 0 || height == 0) return false;
-					if (targetWidth == width && targetHeight == height) return true;
+					if (targetWidth == width && targetHeight == height && colorImage) return true;
 					if (renderPassActive || cmdRecording) return false;
 
 					DestroyOffscreen();
@@ -891,72 +1304,35 @@ namespace eterbase
 									 colorImage, colorMemory, colorView))
 					{
 						std::fprintf(stderr, "[VK] failed to create the offscreen colour image\n");
+						DestroyOffscreen();
 						return false;
 					}
 					if (!CreateImage(width, height, depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
 									 VK_IMAGE_ASPECT_DEPTH_BIT, depthImage, depthMemory, depthView))
 					{
 						std::fprintf(stderr, "[VK] failed to create the offscreen depth image\n");
+						DestroyOffscreen();
 						return false;
 					}
-
-					if (!EnsureRenderPass(colorFormat, renderPass)) return false;
-
-					VkImageView views[2] = {colorView, depthView};
-					VkFramebufferCreateInfo fbInfo{};
-					fbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-					fbInfo.renderPass = renderPass;
-					fbInfo.attachmentCount = 2;
-					fbInfo.pAttachments = views;
-					fbInfo.width = width;
-					fbInfo.height = height;
-					fbInfo.layers = 1;
-					if (vkCreateFramebuffer(device, &fbInfo, nullptr, &framebuffer) != VK_SUCCESS)
-					{
-						std::fprintf(stderr, "[VK] failed to create the framebuffer\n");
-						return false;
-					}
-
-					// Move both attachments to the layouts the render pass expects.
-					SubmitOneTime([&](VkCommandBuffer c) {
-						CmdTransition(c, colorImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-									  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
-									  VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-									  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-						CmdTransition(c, depthImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-									  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
-									  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-									  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT);
-					});
-
+					offscreenColorLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+					offscreenDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 					targetWidth = width;
 					targetHeight = height;
-					if (!presenting)
-					{
-						curColorImage = colorImage;
-						curColorView = colorView;
-						curFramebuffer = framebuffer;
-						curRenderPass = renderPass;
-						curBgra = false;
-						curWidth = width;
-						curHeight = height;
-					}
 					return true;
 				}
 
 				// --- Presentation (swapchain) -------------------------------------
 				void DestroySwapchain()
 				{
-					for (VkFramebuffer fb : swapFramebuffers) vkDestroyFramebuffer(device, fb, nullptr);
-					swapFramebuffers.clear();
+					for (VkImageView view : swapViews) DropFramebuffersForView(view);
 					for (VkImageView view : swapViews) vkDestroyImageView(device, view, nullptr);
 					swapViews.clear();
 					swapImages.clear();
-					if (swapDepthView) { vkDestroyImageView(device, swapDepthView, nullptr); swapDepthView = VK_NULL_HANDLE; }
+					if (swapDepthView) { DropFramebuffersForView(swapDepthView); vkDestroyImageView(device, swapDepthView, nullptr); swapDepthView = VK_NULL_HANDLE; }
 					if (swapDepthImage) { vkDestroyImage(device, swapDepthImage, nullptr); swapDepthImage = VK_NULL_HANDLE; }
 					if (swapDepthMemory) { vkFreeMemory(device, swapDepthMemory, nullptr); swapDepthMemory = VK_NULL_HANDLE; }
 					if (swapchain) { vkDestroySwapchainKHR(device, swapchain, nullptr); swapchain = VK_NULL_HANDLE; }
-					if (swapRenderPass) { vkDestroyRenderPass(device, swapRenderPass, nullptr); swapRenderPass = VK_NULL_HANDLE; }
+					swapDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 					swapAcquired = false;
 					presenting = false;
 				}
@@ -1072,33 +1448,10 @@ namespace eterbase
 							return false;
 					}
 
-					if (!EnsureRenderPass(swapFormat, swapRenderPass)) return false;
 					if (!CreateImage(extent.width, extent.height, depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
 									 VK_IMAGE_ASPECT_DEPTH_BIT, swapDepthImage, swapDepthMemory, swapDepthView))
 						return false;
-
-					swapFramebuffers.resize(count);
-					for (uint32_t i = 0; i < count; ++i)
-					{
-						VkImageView views[2] = {swapViews[i], swapDepthView};
-						VkFramebufferCreateInfo fbInfo{};
-						fbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-						fbInfo.renderPass = swapRenderPass;
-						fbInfo.attachmentCount = 2;
-						fbInfo.pAttachments = views;
-						fbInfo.width = extent.width;
-						fbInfo.height = extent.height;
-						fbInfo.layers = 1;
-						if (vkCreateFramebuffer(device, &fbInfo, nullptr, &swapFramebuffers[i]) != VK_SUCCESS)
-							return false;
-					}
-
-					SubmitOneTime([&](VkCommandBuffer c) {
-						CmdTransition(c, swapDepthImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-									  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
-									  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-									  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT);
-					});
+					swapDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
 					swapExtent = extent;
 					swapchainDirty = false;
@@ -1127,16 +1480,98 @@ namespace eterbase
 					return true;
 				}
 
+				void TransitionTargetForPass(const ResolvedTarget& t)
+				{
+					if (t.colorIsResource)
+					{
+						ResourceSlot* s = LookupById(t.colorId, t.colorGen, ResourceKind::Texture);
+						if (s)
+							CmdTransitionTracked(s->texture.image, VK_IMAGE_ASPECT_COLOR_BIT, s->texture.layout,
+												 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, s->texture.mipLevels);
+					}
+					else if (t.colorIsOffscreen)
+					{
+						CmdTransitionTracked(colorImage, VK_IMAGE_ASPECT_COLOR_BIT, offscreenColorLayout,
+											 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 1);
+					}
+					if (t.depthView)
+					{
+						if (t.depthIsResource)
+						{
+							ResourceSlot* d = LookupAnyDepth(t.depthId, t.depthGen);
+							if (d)
+								CmdTransitionTracked(d->depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, d->depth.layout,
+													 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 1);
+						}
+						else if (t.depthIsSwap)
+						{
+							CmdTransitionTracked(swapDepthImage, VK_IMAGE_ASPECT_DEPTH_BIT, swapDepthLayout,
+												 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 1);
+						}
+						else if (t.depthIsOffscreen)
+						{
+							CmdTransitionTracked(depthImage, VK_IMAGE_ASPECT_DEPTH_BIT, offscreenDepthLayout,
+												 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 1);
+						}
+					}
+				}
+
 				bool BeginRenderPassIfNeeded()
 				{
-					if (renderPassActive) return true;
-					if (!curRenderPass || !curFramebuffer) return false;
+					if (!EnsureRecording()) return false;
+					ResolvedTarget t;
+					if (!ResolveTarget(t) || !t.valid) return false;
+					if (t.incomplete) return false;
+					const VkFormat depthFmt = t.depthView ? depthFormat : VK_FORMAT_UNDEFINED;
+					if (renderPassActive)
+					{
+						if (activeColorView == t.colorView && activeDepthView == t.depthView &&
+							activeWidth == t.width && activeHeight == t.height &&
+							activeRenderPass == GetRenderPass(t.colorFormat, depthFmt))
+							return true;
+						EndRenderPassIfActive();
+					}
+					TransitionTargetForPass(t);
+					VkRenderPass pass = GetRenderPass(t.colorFormat, depthFmt);
+					if (!pass) return false;
+					VkFramebuffer fb = GetFramebuffer(t.colorFormat, depthFmt, t.colorView, t.depthView,
+													   t.width, t.height);
+					if (!fb) return false;
+
+					curColorImage = t.colorImage;
+					curColorView = t.colorView;
+					curFramebuffer = fb;
+					curRenderPass = pass;
+					curBgra = t.bgra;
+					curOnSwapchain = t.swap;
+					curHasDepth = t.depthView != VK_NULL_HANDLE;
+					curColorFormat = t.colorFormat;
+					curWidth = t.width;
+					curHeight = t.height;
+					curColorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+					activeColorView = t.colorView;
+					activeDepthView = t.depthView;
+					activeRenderPass = pass;
+					activeWidth = t.width;
+					activeHeight = t.height;
+					activeColorIsResource = t.colorIsResource;
+					activeColorIsOffscreen = t.colorIsOffscreen;
+					activeColorId = t.colorId;
+					activeColorGen = t.colorGen;
+					activeDepthIsResource = t.depthIsResource;
+					activeDepthSampleable = t.depthSampleable;
+					activeDepthIsOffscreen = t.depthIsOffscreen;
+					activeDepthIsSwap = t.depthIsSwap;
+					activeDepthId = t.depthId;
+					activeDepthGen = t.depthGen;
+
 					VkRenderPassBeginInfo info{};
 					info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-					info.renderPass = curRenderPass;
-					info.framebuffer = curFramebuffer;
+					info.renderPass = pass;
+					info.framebuffer = fb;
 					info.renderArea.offset = {0, 0};
-					info.renderArea.extent = {curWidth, curHeight};
+					info.renderArea.extent = {t.width, t.height};
 					info.clearValueCount = 0;
 					info.pClearValues = nullptr;
 					vkCmdBeginRenderPass(cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
@@ -1146,11 +1581,38 @@ namespace eterbase
 
 				void EndRenderPassIfActive()
 				{
-					if (renderPassActive)
+					if (!renderPassActive) return;
+					vkCmdEndRenderPass(cmd);
+					renderPassActive = false;
+					if (activeColorIsResource)
 					{
-						vkCmdEndRenderPass(cmd);
-						renderPassActive = false;
+						ResourceSlot* s = LookupById(activeColorId, activeColorGen, ResourceKind::Texture);
+						if (s && s->texture.image == curColorImage)
+							CmdTransitionTracked(s->texture.image, VK_IMAGE_ASPECT_COLOR_BIT, s->texture.layout,
+												 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, s->texture.mipLevels);
+						curColorLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 					}
+					else
+					{
+						curColorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+					}
+					if (activeDepthIsResource && activeDepthSampleable)
+					{
+						ResourceSlot* d = LookupAnyDepth(activeDepthId, activeDepthGen);
+						if (d)
+							CmdTransitionTracked(d->depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, d->depth.layout,
+												 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1);
+					}
+					else if (activeDepthIsOffscreen)
+					{
+						offscreenDepthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+					}
+					else if (activeDepthIsSwap)
+					{
+						swapDepthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+					}
+					if (activeColorIsOffscreen)
+						offscreenColorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 				}
 
 				VkSampler GetSampler(uint32_t wrapS, uint32_t wrapT, uint32_t mag, uint32_t min)
@@ -1392,7 +1854,9 @@ namespace eterbase
 					info.pColorBlendState = &colorBlend;
 					info.pDynamicState = &dynamic;
 					info.layout = pipelineLayout;
-					info.renderPass = key.targetFormat ? (swapRenderPass ? swapRenderPass : renderPass) : renderPass;
+					info.renderPass = GetRenderPass((VkFormat)key.colorFormat,
+													key.hasDepth ? depthFormat : VK_FORMAT_UNDEFINED);
+					if (!info.renderPass) return VK_NULL_HANDLE;
 					info.subpass = 0;
 
 					VkPipeline pipeline = VK_NULL_HANDLE;
@@ -1664,6 +2128,7 @@ namespace eterbase
 						deviceFailed = true;
 						return false;
 					}
+					dummyTexture.texture.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 					dummySlotIndex = 0xFFFFFFFFu;
 
 					deviceReady = true;
@@ -1799,17 +2264,22 @@ namespace eterbase
 						if (item.memory) vkFreeMemory(device, item.memory, nullptr);
 					}
 					pendingDestroy.clear();
+					for (VkFramebuffer fb : pendingFramebuffers)
+						vkDestroyFramebuffer(device, fb, nullptr);
+					pendingFramebuffers.clear();
 				}
 
 				void DestroySlot(ResourceSlot& slot)
 				{
 					if (slot.kind == ResourceKind::Texture)
 					{
+						DropFramebuffersForView(slot.texture.view);
 						pendingDestroy.push_back({slot.texture.view, slot.texture.image, slot.texture.memory});
 						slot.texture = TextureResource{};
 					}
 					else
 					{
+						DropFramebuffersForView(slot.depth.view);
 						pendingDestroy.push_back({slot.depth.view, slot.depth.image, slot.depth.memory});
 						slot.depth = DepthResource{};
 					}
@@ -1838,6 +2308,12 @@ namespace eterbase
 						textureSets.clear();
 						if (vertModule) vkDestroyShaderModule(device, vertModule, nullptr);
 						if (fragModule) vkDestroyShaderModule(device, fragModule, nullptr);
+						for (auto& entry : framebuffers) vkDestroyFramebuffer(device, entry.second, nullptr);
+						framebuffers.clear();
+						for (VkFramebuffer fb : pendingFramebuffers) vkDestroyFramebuffer(device, fb, nullptr);
+						pendingFramebuffers.clear();
+						for (auto& entry : renderPasses) vkDestroyRenderPass(device, entry.second, nullptr);
+						renderPasses.clear();
 						if (ubo) { vkUnmapMemory(device, uboMemory); vkDestroyBuffer(device, ubo, nullptr); vkFreeMemory(device, uboMemory, nullptr); }
 						if (vbo) { vkUnmapMemory(device, vboMemory); vkDestroyBuffer(device, vbo, nullptr); vkFreeMemory(device, vboMemory, nullptr); }
 						if (stagingBuffer) { vkUnmapMemory(device, stagingMemory); vkDestroyBuffer(device, stagingBuffer, nullptr); vkFreeMemory(device, stagingMemory, nullptr); }
@@ -1911,6 +2387,8 @@ namespace eterbase
 
 		RenderHandle VulkanRenderBackend::CreateDepthStencil(uint32_t width, uint32_t height)
 		{
+			if (width == 0 || height == 0) return RenderHandle{0, 0};
+			if (!m_impl->EnsureDevice()) return RenderHandle{0, 0};
 			uint32_t index = 0;
 			while (index < m_impl->resources.size() && m_impl->resources[index].used) ++index;
 			if (index == m_impl->resources.size()) m_impl->resources.emplace_back();
@@ -1919,16 +2397,25 @@ namespace eterbase
 			slot.kind = ResourceKind::DepthStencil;
 			slot.depth = DepthResource{};
 			++slot.generation;
-			if (m_impl->EnsureDevice())
+			if (!m_impl->CreateImage(width, height, m_impl->depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+									 VK_IMAGE_ASPECT_DEPTH_BIT, slot.depth.image, slot.depth.memory, slot.depth.view))
 			{
-				m_impl->CreateImage(width, height, m_impl->depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-									VK_IMAGE_ASPECT_DEPTH_BIT, slot.depth.image, slot.depth.memory, slot.depth.view);
+				std::fprintf(stderr, "[VK] failed to create a depth-stencil resource\n");
+				slot.used = false;
+				slot.depth = DepthResource{};
+				++slot.generation;
+				return RenderHandle{0, 0};
 			}
+			slot.depth.width = width;
+			slot.depth.height = height;
+			slot.depth.layout = VK_IMAGE_LAYOUT_UNDEFINED;
 			return RenderHandle{index + 1, slot.generation};
 		}
 
 		RenderHandle VulkanRenderBackend::CreateDepthTexture(uint32_t width, uint32_t height)
 		{
+			if (width == 0 || height == 0) return RenderHandle{0, 0};
+			if (!m_impl->EnsureDevice()) return RenderHandle{0, 0};
 			uint32_t index = 0;
 			while (index < m_impl->resources.size() && m_impl->resources[index].used) ++index;
 			if (index == m_impl->resources.size()) m_impl->resources.emplace_back();
@@ -1937,12 +2424,19 @@ namespace eterbase
 			slot.kind = ResourceKind::DepthTexture;
 			slot.depth = DepthResource{};
 			++slot.generation;
-			if (m_impl->EnsureDevice())
+			if (!m_impl->CreateImage(width, height, m_impl->depthFormat,
+									 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+									 VK_IMAGE_ASPECT_DEPTH_BIT, slot.depth.image, slot.depth.memory, slot.depth.view))
 			{
-				m_impl->CreateImage(width, height, m_impl->depthFormat,
-									VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-									VK_IMAGE_ASPECT_DEPTH_BIT, slot.depth.image, slot.depth.memory, slot.depth.view);
+				std::fprintf(stderr, "[VK] failed to create a depth texture\n");
+				slot.used = false;
+				slot.depth = DepthResource{};
+				++slot.generation;
+				return RenderHandle{0, 0};
 			}
+			slot.depth.width = width;
+			slot.depth.height = height;
+			slot.depth.layout = VK_IMAGE_LAYOUT_UNDEFINED;
 			return RenderHandle{index + 1, slot.generation};
 		}
 
@@ -1951,6 +2445,17 @@ namespace eterbase
 			if (!handle.IsValid() || handle.id > m_impl->resources.size()) return;
 			ResourceSlot& slot = m_impl->resources[handle.id - 1];
 			if (!slot.used || slot.generation != handle.generation) return;
+			const bool isColorTarget = m_impl->targetKind == m_impl->TargetKind::Texture &&
+									   m_impl->targetColorId == handle.id && m_impl->targetColorGen == handle.generation;
+			const bool isDepthTarget = m_impl->targetDepth == m_impl->DepthAttach::Resource &&
+									   m_impl->targetDepthId == handle.id && m_impl->targetDepthGen == handle.generation;
+			if (isColorTarget || isDepthTarget)
+			{
+				if (m_impl->renderPassActive)
+					m_impl->EndRenderPassIfActive();
+				m_impl->targetKind = m_impl->TargetKind::Default;
+				m_impl->targetDepth = m_impl->DepthAttach::Default;
+			}
 			m_impl->DestroySlot(slot);
 		}
 
@@ -1989,7 +2494,8 @@ namespace eterbase
 				if (!tex.image)
 				{
 					if (!m_impl->CreateImage(width, height, VK_FORMAT_R8G8B8A8_UNORM,
-											 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+											 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+											 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
 											 VK_IMAGE_ASPECT_COLOR_BIT, tex.image, tex.memory, tex.view))
 						return;
 					tex.width = width;
@@ -2001,8 +2507,24 @@ namespace eterbase
 				{
 					if (stored.level == 0)
 					{
-						m_impl->UploadToImage(tex.image, stored.width, stored.height,
-											  stored.rgba.data(), stored.rgba.size());
+						if (!m_impl->UploadToImage(tex.image, stored.width, stored.height,
+												   stored.rgba.data(), stored.rgba.size()))
+						{
+							// Honest failure: do not leave an uninitialised image behind.
+							m_impl->DropFramebuffersForView(tex.view);
+							VkImageView view = tex.view;
+							VkImage image = tex.image;
+							VkDeviceMemory memory = tex.memory;
+							if (view) vkDestroyImageView(m_impl->device, view, nullptr);
+							if (image) vkDestroyImage(m_impl->device, image, nullptr);
+							if (memory) vkFreeMemory(m_impl->device, memory, nullptr);
+							tex.image = VK_NULL_HANDLE;
+							tex.memory = VK_NULL_HANDLE;
+							tex.view = VK_NULL_HANDLE;
+							tex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+							return;
+						}
+						tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 						break;
 					}
 				}
@@ -2025,7 +2547,8 @@ namespace eterbase
 			VkDeviceMemory memory = VK_NULL_HANDLE;
 			VkImageView view = VK_NULL_HANDLE;
 			if (!m_impl->CreateImage(tex.width, tex.height, VK_FORMAT_R8G8B8A8_UNORM,
-									 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+									 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+									 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
 									 VK_IMAGE_ASPECT_COLOR_BIT, image, memory, view, mipLevels))
 				return;
 			if (!m_impl->UploadLevelsToImage(image, tex.levels, mipLevels))
@@ -2036,11 +2559,13 @@ namespace eterbase
 				return;
 			}
 			// The old image may still be referenced by a recorded command buffer.
+			m_impl->DropFramebuffersForView(tex.view);
 			m_impl->pendingDestroy.push_back({tex.view, tex.image, tex.memory});
 			tex.image = image;
 			tex.memory = memory;
 			tex.view = view;
 			tex.mipLevels = mipLevels;
+			tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		}
 
 		uintptr_t VulkanRenderBackend::GetNativeTexture(RenderHandle texture)
@@ -2051,30 +2576,64 @@ namespace eterbase
 
 		void VulkanRenderBackend::BindDefaultRenderTarget()
 		{
+			m_impl->targetKind = Impl::TargetKind::Default;
+			m_impl->targetDepth = Impl::DepthAttach::Default;
 		}
 
-		void VulkanRenderBackend::BindRenderTarget(RenderHandle)
+		void VulkanRenderBackend::BindRenderTarget(RenderHandle colorTexture)
 		{
+			ResourceSlot* slot = m_impl->Lookup(colorTexture, ResourceKind::Texture);
+			if (!slot)
+			{
+				// Lost/invalid handle: the GL/GLES backends restore the default FBO.
+				BindDefaultRenderTarget();
+				return;
+			}
+			if (!slot->texture.image || !slot->texture.view ||
+				slot->texture.width == 0 || slot->texture.height == 0)
+			{
+				// A colour texture without storage (never uploaded) behaves like an
+				// incomplete FBO: draws and clears against it are no-ops.
+				m_impl->targetKind = Impl::TargetKind::Incomplete;
+				m_impl->targetDepth = Impl::DepthAttach::None;
+				return;
+			}
+			m_impl->targetKind = Impl::TargetKind::Texture;
+			m_impl->targetColorId = colorTexture.id;
+			m_impl->targetColorGen = colorTexture.generation;
+			// Colour rebind detaches the depth attachment (GL/GLES contract).
+			m_impl->targetDepth = Impl::DepthAttach::None;
 		}
 
-		void VulkanRenderBackend::BindDepthStencil(RenderHandle)
+		void VulkanRenderBackend::BindDepthStencil(RenderHandle depthStencil)
 		{
+			ResourceSlot* slot = m_impl->Lookup(depthStencil, ResourceKind::DepthStencil);
+			if (!slot || !slot->depth.image || !slot->depth.view) return;
+			m_impl->targetDepth = Impl::DepthAttach::Resource;
+			m_impl->targetDepthId = depthStencil.id;
+			m_impl->targetDepthGen = depthStencil.generation;
 		}
 
-		void VulkanRenderBackend::BindDepthTexture(RenderHandle)
+		void VulkanRenderBackend::BindDepthTexture(RenderHandle depthTexture)
 		{
+			ResourceSlot* slot = m_impl->Lookup(depthTexture, ResourceKind::DepthTexture);
+			if (!slot || !slot->depth.image || !slot->depth.view) return;
+			m_impl->targetDepth = Impl::DepthAttach::Resource;
+			m_impl->targetDepthId = depthTexture.id;
+			m_impl->targetDepthGen = depthTexture.generation;
 		}
 
-		bool VulkanRenderBackend::PostProcessDepthOfField(RenderHandle, RenderHandle,
-														  const DepthOfFieldParams&, uint32_t, uint32_t)
+		bool VulkanRenderBackend::PostProcessDepthOfField(RenderHandle colorTexture, RenderHandle depthTexture,
+														  const DepthOfFieldParams& params,
+														  uint32_t width, uint32_t height)
 		{
-			// This backend has no offscreen scene target: the scene is already in the
-			// colour target being presented. Report the pass as handled so the client
-			// does not run its render-target based fallback, which would composite
-			// unbound render-target textures over the frame. Depth of field is not
-			// implemented for this backend yet.
-			return true;
-		}
+						// This backend has no offscreen scene target: the scene is already in the
+						// colour target being presented. Report the pass as handled so the client
+						// does not run its render-target based fallback, which would composite
+						// unbound render-target textures over the frame. Depth of field is not
+						// implemented for this backend yet.
+						return true;
+					}
 
 		void VulkanRenderBackend::SetViewport(int32_t x, int32_t y, uint32_t width, uint32_t height)
 		{
@@ -2083,17 +2642,19 @@ namespace eterbase
 			m_impl->vpW = width;
 			m_impl->vpH = height;
 			if (!m_impl->EnsureDevice()) return;
-			if (m_impl->presenting) return;
-			if (m_impl->targetWidth == 0)
-				m_impl->EnsureOffscreen(width, height);
-			else if (width > m_impl->targetWidth || height > m_impl->targetHeight)
-				m_impl->EnsureOffscreen(std::max(width, m_impl->targetWidth), std::max(height, m_impl->targetHeight));
+			if (width == 0 || height == 0) return;
+			// With a swapchain the default target is the swapchain, not the offscreen image.
+			if (m_impl->swapchain) return;
+			if (m_impl->targetWidth >= width && m_impl->targetHeight >= height) return;
+			const uint32_t needW = std::max(width, m_impl->targetWidth);
+			const uint32_t needH = std::max(height, m_impl->targetHeight);
+			if (!m_impl->EnsureOffscreen(needW, needH)) return;
 		}
 
 		void VulkanRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
 		{
-			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording() || !m_impl->BeginRenderPassIfNeeded())
-				return;
+			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording()) return;
+			if (!m_impl->BeginRenderPassIfNeeded()) return;
 
 			VkClearAttachment attachments[2]{};
 			uint32_t count = 0;
@@ -2107,7 +2668,9 @@ namespace eterbase
 				attachments[count].clearValue.color.float32[3] = ((color >> 24) & 0xFF) / 255.0f;
 				++count;
 			}
-			if (flags & D3DCLEAR_ZBUFFER)
+			// The depth attachment is D32_SFLOAT (no stencil aspect); a depth-only or
+			// stencil-only clear with no such attachment is a no-op like GL/GLES FBOs.
+			if ((flags & D3DCLEAR_ZBUFFER) && m_impl->curHasDepth)
 			{
 				attachments[count].aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
 				attachments[count].colorAttachment = 0;
@@ -2155,6 +2718,9 @@ namespace eterbase
 				m_impl->uboUsed = 0;
 				m_impl->vboUsed = 0;
 			}
+			// Every frame starts on the default target (backbuffer/swapchain).
+			m_impl->targetKind = Impl::TargetKind::Default;
+			m_impl->targetDepth = Impl::DepthAttach::Default;
 			if (!m_impl->swapchain) return;
 			// A window resize changes the surface's current extent: recreate the
 			// swapchain before acquiring, not only when acquire reports it.
@@ -2186,12 +2752,14 @@ namespace eterbase
 			m_impl->presenting = true;
 			m_impl->curColorImage = m_impl->swapImages[index];
 			m_impl->curColorView = m_impl->swapViews[index];
-			m_impl->curFramebuffer = m_impl->swapFramebuffers[index];
-			m_impl->curRenderPass = m_impl->swapRenderPass;
 			m_impl->curBgra = m_impl->swapFormat == VK_FORMAT_B8G8R8A8_UNORM ||
 							  m_impl->swapFormat == VK_FORMAT_B8G8R8A8_SRGB;
 			m_impl->curWidth = m_impl->swapExtent.width;
 			m_impl->curHeight = m_impl->swapExtent.height;
+			m_impl->curOnSwapchain = true;
+			m_impl->curHasDepth = m_impl->swapDepthView != VK_NULL_HANDLE;
+			m_impl->curColorFormat = m_impl->swapFormat;
+			m_impl->curColorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 			m_impl->renderPassActive = false;
 			m_impl->CmdTransition(m_impl->cmd, m_impl->curColorImage, VK_IMAGE_ASPECT_COLOR_BIT,
 								  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
@@ -2408,7 +2976,7 @@ namespace eterbase
 			// Uniform block.
 			const uint32_t uboSlot = m_impl->uboUsed++;
 			FrameData frame{};
-			const bool flipY = state.inRenderTarget && !m_impl->presenting;
+			const bool flipY = state.inRenderTarget && !m_impl->curOnSwapchain;
 			const DWORD posType = fvf & D3DFVF_POSITION_MASK;
 			bool isPerspective = false;
 			if (posType == D3DFVF_XYZRHW)
@@ -2657,8 +3225,8 @@ namespace eterbase
 			key.blendEnable = state.alphaBlendEnable ? 1 : 0;
 			key.srcBlend = state.srcBlend;
 			key.dstBlend = state.destBlend;
-			key.depthEnable = state.zEnable ? 1 : 0;
-			key.depthWrite = state.zWriteEnable ? 1 : 0;
+			key.depthEnable = (state.zEnable && m_impl->curHasDepth) ? 1 : 0;
+			key.depthWrite = (state.zWriteEnable && m_impl->curHasDepth) ? 1 : 0;
 			key.depthFunc = state.zFunc;
 			key.cullMode = state.cullMode;
 			// Winding: the front-face definition has to follow the number of y mirrors
@@ -2668,14 +3236,16 @@ namespace eterbase
 			// mirror. Within the render pass the winding flips when exactly one of the
 			// two applies; the desktop backend flips both together (projection + its
 			// own front-face rule) and is the reference.
-			key.flipWinding = ((flipY ? 1u : 0u) ^ (m_impl->presenting ? 1u : 0u));
+			key.flipWinding = ((flipY ? 1u : 0u) ^ (m_impl->curOnSwapchain ? 1u : 0u));
 			key.topology = (uint32_t)ToVkTopology((D3DPRIMITIVETYPE)call.primitiveType);
 			key.hasColor = hasColor ? 1 : 0;
 			key.hasTexCoord = hasTexCoord ? 1 : 0;
 			key.hasTexCoord1 = hasTexCoord1 ? 1 : 0;
 			key.hasNormal = (fvf & D3DFVF_NORMAL) ? 1 : 0;
 			key.posRHW = (posType == D3DFVF_XYZRHW) ? 1 : 0;
-			key.targetFormat = m_impl->presenting ? 1 : 0;
+			key.targetFormat = m_impl->curOnSwapchain ? 1 : 0;
+			key.colorFormat = (uint32_t)m_impl->curColorFormat;
+			key.hasDepth = m_impl->curHasDepth ? 1 : 0;
 			key.alphaWrite = writeAlpha ? 1 : 0;
 
 			uint32_t colorOffset = 0;
@@ -2756,9 +3326,9 @@ namespace eterbase
 			// framebuffer rectangle) and no projection flip is applied to it.
 			VkViewport viewport{};
 			viewport.x = (float)m_impl->vpX;
-			viewport.y = m_impl->presenting ? (float)(m_impl->vpY + m_impl->vpH) : (float)m_impl->vpY;
+			viewport.y = m_impl->curOnSwapchain ? (float)(m_impl->vpY + m_impl->vpH) : (float)m_impl->vpY;
 			viewport.width = (float)m_impl->vpW;
-			viewport.height = m_impl->presenting ? -(float)m_impl->vpH : (float)m_impl->vpH;
+			viewport.height = m_impl->curOnSwapchain ? -(float)m_impl->vpH : (float)m_impl->vpH;
 			viewport.minDepth = 0.0f;
 			viewport.maxDepth = 1.0f;
 			vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -2799,16 +3369,27 @@ namespace eterbase
 			if (!outArgb || !width || !height) return false;
 			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording()) return false;
 			if (!m_impl->curColorImage) return false;
+			if (x > m_impl->curWidth || y > m_impl->curHeight ||
+				width > m_impl->curWidth - x || height > m_impl->curHeight - y)
+				return false;
 
 			m_impl->EndRenderPassIfActive();
 			const VkDeviceSize bytes = (VkDeviceSize)width * height * 4;
 			if (!m_impl->EnsureStagingBuffer(bytes)) return false;
 
 			VkCommandBuffer cmd = m_impl->cmd;
+			const VkImageLayout restoreLayout = m_impl->curColorLayout;
+			VkPipelineStageFlags restoreStage = Impl::StageForLayout(restoreLayout);
+			VkAccessFlags restoreAccess = Impl::AccessForLayout(restoreLayout);
+			if (restoreLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+			{
+				restoreStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+				restoreAccess = 0;
+			}
 			m_impl->CmdTransition(cmd, m_impl->curColorImage, VK_IMAGE_ASPECT_COLOR_BIT,
-								  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-								  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-								  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+								  restoreLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+								  restoreAccess, VK_ACCESS_TRANSFER_READ_BIT,
+								  restoreStage, VK_PIPELINE_STAGE_TRANSFER_BIT);
 			VkBufferImageCopy region{};
 			region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 			region.imageSubresource.layerCount = 1;
@@ -2817,9 +3398,9 @@ namespace eterbase
 			vkCmdCopyImageToBuffer(cmd, m_impl->curColorImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 								   m_impl->stagingBuffer, 1, &region);
 			m_impl->CmdTransition(cmd, m_impl->curColorImage, VK_IMAGE_ASPECT_COLOR_BIT,
-								  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-								  VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-								  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+								  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, restoreLayout,
+								  VK_ACCESS_TRANSFER_READ_BIT, restoreAccess,
+								  VK_PIPELINE_STAGE_TRANSFER_BIT, restoreStage);
 
 			if (vkEndCommandBuffer(cmd) != VK_SUCCESS) { std::fprintf(stderr, "[VK] vkEndCommandBuffer failed\n"); return false; }
 			m_impl->cmdRecording = false;
@@ -2852,7 +3433,7 @@ namespace eterbase
 			// (PNG writers, the client's WriteFrameToFile) flip them.
 			// The presenting path draws through a negative-height viewport, so its
 			// image stores the frame top-down; reverse the rows there.
-			const bool flipRows = m_impl->presenting;
+			const bool flipRows = m_impl->curOnSwapchain;
 			for (uint32_t row = 0; row < height; ++row)
 			{
 				const uint32_t srcRow = flipRows ? (height - 1 - row) : row;

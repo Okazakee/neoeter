@@ -969,6 +969,17 @@ void main()
 				glGenFramebuffers(1, &m_framebuffer);
 		}
 
+		void GLESRenderBackend::EnsureDefaultFramebuffer()
+		{
+			// Default target = the framebuffer bound when the backend first ran
+			// (0 on a window context, the harness FBO on headless EGL).
+			if (m_defaultCaptured) return;
+			m_defaultCaptured = true;
+			GLint binding = 0;
+			glGetIntegerv(GL_FRAMEBUFFER_BINDING, &binding);
+			m_defaultFramebuffer = binding > 0 ? (uint32_t)binding : 0;
+		}
+
 		uintptr_t GLESRenderBackend::GetNativeTexture(RenderHandle texture)
 		{
 			ResourceSlot* slot = Lookup(texture, ResourceKind::Texture);
@@ -977,11 +988,13 @@ void main()
 
 		void GLESRenderBackend::BindDefaultRenderTarget()
 		{
-			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			EnsureDefaultFramebuffer();
+			glBindFramebuffer(GL_FRAMEBUFFER, m_defaultFramebuffer);
 		}
 
 		void GLESRenderBackend::BindRenderTarget(RenderHandle colorTexture)
 		{
+			EnsureDefaultFramebuffer();
 			ResourceSlot* slot = Lookup(colorTexture, ResourceKind::Texture);
 			if (!slot)
 			{
@@ -998,6 +1011,7 @@ void main()
 
 		void GLESRenderBackend::BindDepthStencil(RenderHandle depthStencil)
 		{
+			EnsureDefaultFramebuffer();
 			ResourceSlot* slot = Lookup(depthStencil, ResourceKind::DepthStencil);
 			if (!slot) return;
 
@@ -1008,6 +1022,7 @@ void main()
 
 		void GLESRenderBackend::BindDepthTexture(RenderHandle depthTexture)
 		{
+			EnsureDefaultFramebuffer();
 			ResourceSlot* slot = Lookup(depthTexture, ResourceKind::DepthTexture);
 			if (!slot) return;
 
@@ -1143,6 +1158,7 @@ void main()
 		bool GLESRenderBackend::PostProcessDepthOfField(RenderHandle colorTexture, RenderHandle depthTexture,
 														const DepthOfFieldParams& params, uint32_t width, uint32_t height)
 		{
+			EnsureDefaultFramebuffer();
 			if (!EnsureDepthOfFieldProgram()) return false;
 
 			const ResourceSlot* color = Lookup(colorTexture, ResourceKind::Texture);
@@ -1218,6 +1234,7 @@ void main()
 
 		void GLESRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
 		{
+			EnsureDefaultFramebuffer();
 			GLbitfield mask = 0;
 			if (flags & D3DCLEAR_TARGET)
 			{
@@ -1245,6 +1262,7 @@ void main()
 
 		void GLESRenderBackend::BeginFrame()
 		{
+			EnsureDefaultFramebuffer();
 		}
 
 		void GLESRenderBackend::Present()
@@ -1265,6 +1283,7 @@ void main()
 
 		void GLESRenderBackend::ApplyState(const RenderState& state)
 		{
+			EnsureDefaultFramebuffer();
 			if (!EnsureProgram()) return;
 			glUseProgram(m_program);
 

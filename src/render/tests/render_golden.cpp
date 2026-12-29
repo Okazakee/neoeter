@@ -20,13 +20,22 @@
 
 #include <Neoeter/Render/StdAfx.h>
 
+#include <Neoeter/Platform/RenderBackend.h>
 #include <Neoeter/Render/Camera.h>
 #include <Neoeter/Render/GrpDevice.h>
 #include <Neoeter/Render/StateManager.h>
 
 #if defined(OPENMT2_RENDERER_VK)
 #include <support/OffscreenVK.h>
+#elif defined(OPENMT2_RENDERER_GLES)
+#include <GLES3/gl3.h>
+#include <support/OffscreenGL.h>
 #else
+#ifndef GL_GLEXT_PROTOTYPES
+#define GL_GLEXT_PROTOTYPES 1
+#endif
+#include <GL/gl.h>
+#include <GL/glext.h>
 #include <support/OffscreenGL.h>
 #endif
 #include <support/Png.h>
@@ -1235,6 +1244,275 @@ namespace
 		return ok;
 	}
 
+	// ---------------------------------------------------------------------------
+	// P1-2 (G2.1/G2.2/G2.3): render targets, depth of field, target lifecycle
+	// ---------------------------------------------------------------------------
+
+	void OrthoSize(Renderer& renderer, float width, float height)
+	{
+		renderer.SetOrtho2D(width, height, 1.0f);
+		renderer.IdentityWorldView();
+	}
+
+	void SetViewportRect(Renderer& renderer, DWORD x, DWORD y, DWORD width, DWORD height)
+	{
+		D3DVIEWPORT9 viewport = {x, y, width, height, 0.0f, 1.0f};
+		renderer.Device()->SetViewport(&viewport);
+	}
+
+	bool CreateRenderTarget(LPDIRECT3DDEVICE9 device, int width, int height,
+							LPDIRECT3DTEXTURE9* texture, LPDIRECT3DSURFACE9* surface)
+	{
+		if (FAILED(device->CreateTexture((UINT)width, (UINT)height, 1, D3DUSAGE_RENDERTARGET,
+										 D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, texture, nullptr)))
+			return false;
+		if (FAILED((*texture)->GetSurfaceLevel(0, surface)))
+		{
+			(*texture)->Release();
+			*texture = nullptr;
+			return false;
+		}
+		return true;
+	}
+
+	LPDIRECT3DTEXTURE9 MakeCheckerTextureRect(LPDIRECT3DDEVICE9 device, int width, int height, int cell,
+											   uint32_t even, uint32_t odd)
+	{
+		std::vector<uint32_t> pixels((size_t)width * height);
+		for (int y = 0; y < height; ++y)
+			for (int x = 0; x < width; ++x)
+				pixels[(size_t)y * width + x] = (((x / cell) + (y / cell)) & 1) ? odd : even;
+		return CreateTexture(device, width, height, pixels);
+	}
+
+	void BindSampled(LPDIRECT3DTEXTURE9 texture)
+	{
+		STATEMANAGER.SetTexture(0, texture);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+	}
+
+	void DrawSampledQuad(Renderer& renderer, LPDIRECT3DTEXTURE9 texture,
+						 float left, float top, float right, float bottom)
+	{
+		BindSampled(texture);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(left, top, right, bottom, -0.5f,
+								   D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+	}
+	void DrainRendererErrors()
+	{
+#if !defined(OPENMT2_RENDERER_VK)
+		while (glGetError() != GL_NO_ERROR) {}
+#endif
+	}
+
+	// G2.1: two differently sized colour targets alternating with the backbuffer,
+	// a depth-only surface and a sampleable depth texture, depth occlusion, colour
+	// rebind detaching depth, viewport/state restoration.
+	void SceneRttTargets(Renderer& renderer)
+	{
+		LPDIRECT3DDEVICE9 device = renderer.Device();
+		LPDIRECT3DTEXTURE9 rtA = nullptr;
+		LPDIRECT3DTEXTURE9 rtB = nullptr;
+		LPDIRECT3DSURFACE9 surfA = nullptr;
+		LPDIRECT3DSURFACE9 surfB = nullptr;
+		LPDIRECT3DSURFACE9 depthA = nullptr;
+		LPDIRECT3DTEXTURE9 depthB = nullptr;
+		TEST_ASSERT(CreateRenderTarget(device, 80, 60, &rtA, &surfA));
+		TEST_ASSERT(CreateRenderTarget(device, 60, 72, &rtB, &surfB));
+		TEST_ASSERT(SUCCEEDED(device->CreateDepthStencilSurface(80, 60, D3DFMT_D24S8,
+				D3DMULTISAMPLE_NONE, 0, TRUE, &depthA, nullptr)));
+		TEST_ASSERT(SUCCEEDED(device->CreateDepthTexture(60, 72, &depthB)));
+
+		// Target A (80x60): depth-only surface, far/near/late depth occlusion.
+		device->SetRenderTarget(0, surfA);
+		device->SetDepthStencilSurface(depthA);
+		SetViewportRect(renderer, 0, 0, 80, 60);
+		OrthoSize(renderer, 80.0f, 60.0f);
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+		STATEMANAGER.SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+		STATEMANAGER.SetTexture(0, nullptr);
+		device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER,
+					  D3DCOLOR_ARGB(255, 16, 32, 48), 1.0f, 0);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(10.0f, 10.0f, 70.0f, 50.0f, -0.8f, D3DCOLOR_ARGB(255, 40, 80, 200)));
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(20.0f, 20.0f, 50.0f, 40.0f, -0.2f, D3DCOLOR_ARGB(255, 220, 50, 40)));
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(20.0f, 20.0f, 50.0f, 40.0f, -0.9f, D3DCOLOR_ARGB(255, 60, 220, 60)));
+
+		// Target B (60x72): sampleable depth texture, its own size and clear colour.
+		device->SetRenderTarget(0, surfB);
+		device->SetDepthTexture(depthB);
+		SetViewportRect(renderer, 0, 0, 60, 72);
+		OrthoSize(renderer, 60.0f, 72.0f);
+		device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER,
+					  D3DCOLOR_ARGB(255, 32, 24, 20), 1.0f, 0);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(4.0f, 4.0f, 56.0f, 68.0f, -0.7f, D3DCOLOR_ARGB(255, 30, 180, 60)));
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(8.0f, 8.0f, 40.0f, 48.0f, -0.3f, D3DCOLOR_ARGB(255, 230, 210, 30)));
+
+		// Colour rebind of A detaches the depth attachment: the z=0.5 quad passes
+		// over the red near quad (depth 0.2) only when depth was detached.
+		device->SetRenderTarget(0, surfA);
+		SetViewportRect(renderer, 0, 0, 80, 60);
+		OrthoSize(renderer, 80.0f, 60.0f);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(20.0f, 20.0f, 35.0f, 30.0f, -0.5f, D3DCOLOR_ARGB(255, 200, 40, 200)));
+
+		// Backbuffer: composite both targets 1:1 and add a HUD marker afterwards.
+		device->SetRenderTarget(0, nullptr);
+		device->SetDepthStencilSurface(nullptr);
+		SetViewportRect(renderer, 0, 0, kWidth, kHeight);
+		OrthoSize(renderer, static_cast<float>(kWidth), static_cast<float>(kHeight));
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, FALSE);
+		device->Clear(0, nullptr, D3DCLEAR_TARGET, kBackground, 1.0f, 0);
+		DrawSampledQuad(renderer, rtA, 0.0f, 0.0f, 80.0f, 60.0f);
+		DrawSampledQuad(renderer, rtB, 80.0f, 12.0f, 140.0f, 84.0f);
+		STATEMANAGER.SetTexture(0, nullptr);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(150.0f, 100.0f, 160.0f, 110.0f, -0.5f, D3DCOLOR_ARGB(255, 10, 200, 10)));
+
+		surfA->Release();
+		rtA->Release();
+		surfB->Release();
+		rtB->Release();
+		depthA->Release();
+		depthB->Release();
+	}
+
+	bool VerifyRttTargets(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "rtt_targets/a_far_blue", 12, 12, 40, 80, 200, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_targets/a_near_red", 45, 30, 220, 50, 40, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_targets/a_rebind_no_depth", 25, 25, 200, 40, 200, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_targets/a_clear_colour", 5, 55, 16, 32, 48, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_targets/b_near_yellow", 100, 32, 230, 210, 30, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_targets/b_far_green", 130, 72, 30, 180, 60, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_targets/b_clear_colour", 82, 14, 32, 24, 20, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_targets/backbuffer_outside", 10, 70, 16, 24, 32, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_targets/backbuffer_corner", 150, 10, 16, 24, 32, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_targets/hud_after_rt", 155, 105, 10, 200, 10, 255, 3);
+		return ok;
+	}
+
+	// G2.1/G2.3: complete/incomplete/lost handles, depth-only clear, wrong-kind
+	// handle fallback, colour rebind detaching depth, clear on default target.
+	void SceneRttHandles(Renderer& renderer)
+	{
+		LPDIRECT3DDEVICE9 device = renderer.Device();
+		LPDIRECT3DTEXTURE9 rtC = nullptr;
+		LPDIRECT3DSURFACE9 surfC = nullptr;
+		LPDIRECT3DSURFACE9 depthC = nullptr;
+		LPDIRECT3DTEXTURE9 depthTex = nullptr;
+		LPDIRECT3DSURFACE9 surfDT = nullptr;
+		TEST_ASSERT(CreateRenderTarget(device, 48, 40, &rtC, &surfC));
+		TEST_ASSERT(SUCCEEDED(device->CreateDepthStencilSurface(48, 40, D3DFMT_D24S8,
+				D3DMULTISAMPLE_NONE, 0, TRUE, &depthC, nullptr)));
+		TEST_ASSERT(SUCCEEDED(device->CreateDepthTexture(48, 40, &depthTex)));
+		TEST_ASSERT(SUCCEEDED(depthTex->GetSurfaceLevel(0, &surfDT)));
+
+		device->SetRenderTarget(0, surfC);
+		device->SetDepthStencilSurface(depthC);
+		SetViewportRect(renderer, 0, 0, 48, 40);
+		OrthoSize(renderer, 48.0f, 40.0f);
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+		STATEMANAGER.SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+		STATEMANAGER.SetTexture(0, nullptr);
+		device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER,
+					  D3DCOLOR_ARGB(255, 48, 48, 48), 1.0f, 0);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(8.0f, 8.0f, 40.0f, 32.0f, -0.2f, D3DCOLOR_ARGB(255, 200, 60, 50)));
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(8.0f, 8.0f, 40.0f, 32.0f, -0.8f, D3DCOLOR_ARGB(255, 40, 200, 60)));
+		// Depth-only clear: the z=0.8 blue quad now passes over the cleared depth.
+		device->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(8.0f, 8.0f, 40.0f, 32.0f, -0.8f, D3DCOLOR_ARGB(255, 50, 90, 230)));
+		// Occlusion on restored depth: the z=0.9 green quad is rejected inside
+		// the blue region and lands on the cleared-border depth only.
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(28.0f, 24.0f, 44.0f, 36.0f, -0.9f, D3DCOLOR_ARGB(255, 40, 200, 60)));
+
+		// Incomplete handle at the seam: a texture that was never uploaded has no
+		// storage; draws and clears against it must be no-ops like an incomplete FBO.
+		IRenderBackend& backend = Platform_GetRenderBackend();
+		const RenderHandle empty = backend.CreateTexture();
+		backend.BindRenderTarget(empty);
+		device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000000, 1.0f, 0);
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, FALSE);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(0.0f, 0.0f, 48.0f, 40.0f, -0.5f, D3DCOLOR_ARGB(255, 40, 200, 60)));
+		DrainRendererErrors();
+		backend.Destroy(empty);
+		backend.BindDefaultRenderTarget();
+
+		// Colour rebind of C detaches depth: the z=0.95 yellow quad passes over
+		// the z=0.8 blue region only without a depth attachment.
+		device->SetRenderTarget(0, surfC);
+		SetViewportRect(renderer, 0, 0, 48, 40);
+		OrthoSize(renderer, 48.0f, 40.0f);
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(4.0f, 4.0f, 16.0f, 16.0f, -0.95f, D3DCOLOR_ARGB(255, 230, 210, 30)));
+
+		// Wrong-kind handle (a depth texture used as colour target): falls back to
+		// the default target, so the following clear lands on the backbuffer.
+		device->SetRenderTarget(0, surfDT);
+		device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF404040, 1.0f, 0);
+		device->SetRenderTarget(0, nullptr);
+
+		// Lost handle at the seam: invalid slot/generation falls back to default.
+		backend.BindRenderTarget(RenderHandle{999, 1});
+		SetViewportRect(renderer, 0, 0, kWidth, kHeight);
+		OrthoSize(renderer, static_cast<float>(kWidth), static_cast<float>(kHeight));
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, FALSE);
+		STATEMANAGER.SetTexture(0, nullptr);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(100.0f, 60.0f, 140.0f, 90.0f, -0.5f, D3DCOLOR_ARGB(255, 180, 90, 220)));
+		backend.BindDefaultRenderTarget();
+
+		DrawSampledQuad(renderer, rtC, 0.0f, 0.0f, 48.0f, 40.0f);
+		STATEMANAGER.SetTexture(0, nullptr);
+
+		surfDT->Release();
+		depthTex->Release();
+		surfC->Release();
+		rtC->Release();
+		depthC->Release();
+	}
+
+	bool VerifyRttHandles(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "rtt_handles/depth_clear_blue", 24, 20, 50, 90, 230, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_handles/depth_occlusion", 36, 30, 50, 90, 230, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_handles/depth_border", 42, 30, 40, 200, 60, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_handles/incomplete_noop", 2, 2, 48, 48, 48, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_handles/rebind_no_depth", 10, 10, 230, 210, 30, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_handles/wrong_kind_clear", 64, 64, 64, 64, 64, 255, 3);
+		ok &= ProbePixelBytes(image, "rtt_handles/lost_handle_fallback", 120, 75, 180, 90, 220, 255, 3);
+		return ok;
+	}
+
 	struct Scene
 	{
 			const char* name;
@@ -1272,6 +1550,8 @@ namespace
 		{"specular_addcolor", SceneSpecularAddColor, VerifySpecularAddColor},
 		{"stage1_alpha_chain", SceneStage1AlphaChain, VerifyStage1AlphaChain},
 		{"texop_matrix", SceneTexOpMatrix, VerifyTexOpMatrix},
+		{"rtt_targets", SceneRttTargets, VerifyRttTargets},
+		{"rtt_handles", SceneRttHandles, VerifyRttHandles},
 	};
 
 	// ---------------------------------------------------------------------------

@@ -81,6 +81,7 @@ namespace eterbase
 
 				ResourceSlot* Lookup(RenderHandle handle, ResourceKind kind);
 				void EnsureFramebuffer();
+				void EnsureDefaultFramebuffer();
 				void EnsureCaps() const;
 				bool EnsureProgram();
 				bool EnsureDepthOfFieldProgram();
@@ -89,6 +90,8 @@ namespace eterbase
 
 				std::vector<ResourceSlot> m_resources;
 				uint32_t m_framebuffer = 0;
+				uint32_t m_defaultFramebuffer = 0;
+				bool m_defaultCaptured = false;
 				mutable bool m_capsLoaded = false;
 				mutable RenderCaps m_caps{};
 

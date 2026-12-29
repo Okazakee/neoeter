@@ -1143,6 +1143,19 @@ void main()
 				glGenFramebuffers(1, &m_framebuffer);
 		}
 
+		void GLRenderBackend::EnsureDefaultFramebuffer()
+		{
+			// The default render target is the framebuffer that was bound when the
+			// backend first ran: 0 for a window context, the harness FBO for the
+			// headless EGL surface. Capturing it keeps BindDefaultRenderTarget()
+			// restoring the real default target in both environments.
+			if (m_defaultCaptured) return;
+			m_defaultCaptured = true;
+			GLint binding = 0;
+			glGetIntegerv(GL_FRAMEBUFFER_BINDING, &binding);
+			m_defaultFramebuffer = binding > 0 ? (uint32_t)binding : 0;
+		}
+
 		uintptr_t GLRenderBackend::GetNativeTexture(RenderHandle texture)
 		{
 			ResourceSlot* slot = Lookup(texture, ResourceKind::Texture);
@@ -1151,11 +1164,13 @@ void main()
 
 		void GLRenderBackend::BindDefaultRenderTarget()
 		{
-			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			EnsureDefaultFramebuffer();
+			glBindFramebuffer(GL_FRAMEBUFFER, m_defaultFramebuffer);
 		}
 
 		void GLRenderBackend::BindRenderTarget(RenderHandle colorTexture)
 		{
+			EnsureDefaultFramebuffer();
 			ResourceSlot* slot = Lookup(colorTexture, ResourceKind::Texture);
 			if (!slot)
 			{
@@ -1172,6 +1187,7 @@ void main()
 
 		void GLRenderBackend::BindDepthStencil(RenderHandle depthStencil)
 		{
+			EnsureDefaultFramebuffer();
 			ResourceSlot* slot = Lookup(depthStencil, ResourceKind::DepthStencil);
 			if (!slot) return;
 
@@ -1182,6 +1198,7 @@ void main()
 
 		void GLRenderBackend::BindDepthTexture(RenderHandle depthTexture)
 		{
+			EnsureDefaultFramebuffer();
 			ResourceSlot* slot = Lookup(depthTexture, ResourceKind::DepthTexture);
 			if (!slot) return;
 
@@ -1378,6 +1395,7 @@ void main()
 													  const DepthOfFieldParams& params,
 													  uint32_t width, uint32_t height)
 		{
+			EnsureDefaultFramebuffer();
 			if (!EnsureDepthOfFieldProgram()) return false;
 
 			const ResourceSlot* color = Lookup(colorTexture, ResourceKind::Texture);
@@ -1481,6 +1499,7 @@ void main()
 
 		void GLRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
 		{
+			EnsureDefaultFramebuffer();
 			GLbitfield mask = 0;
 			if (flags & D3DCLEAR_TARGET)
 			{
@@ -1510,6 +1529,7 @@ void main()
 
 		void GLRenderBackend::BeginFrame()
 		{
+			EnsureDefaultFramebuffer();
 			// Frame boundaries stay with the window layer until the swapchain
 			// abstraction lands (plan §4.4 item 4); the seam still exposes the hook
 			// so the façade's BeginScene/EndScene have a single owner.
@@ -1542,6 +1562,7 @@ void main()
 
 		void GLRenderBackend::ApplyState(const RenderState& state)
 		{
+			EnsureDefaultFramebuffer();
 			// 1. Matrix Setup
 			// When rendering into an FBO we flip the clip-space Y axis. Direct3D render
 			// targets store row 0 at the top, while OpenGL stores the bottom row first;
