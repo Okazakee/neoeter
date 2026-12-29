@@ -33,9 +33,11 @@ namespace eterbase
 		{
 
 			// Per-frame ring capacity: a measured in-game frame peaks at 2020
-			// uniform slots and 5.6 MiB of vertex/index data, so keep headroom.
+			// uniform slots and 15.5 MiB of vertex/index data once the map has
+			// streamed its chunks in (the 16 MiB ring dropped the whole world
+			// pass a few frames later), so keep a 4x / 2x margin.
 			constexpr uint32_t kMaxUboSlots = 8192;
-			constexpr uint32_t kVboBytes = 16u * 1024u * 1024u;
+			constexpr uint32_t kVboBytes = 64u * 1024u * 1024u;
 
 			// --- Texture format conversion -------------------------------------
 			// The seam hands D3DFORMAT values; the backend expands every supported
@@ -477,14 +479,15 @@ namespace eterbase
 					uint32_t hasNormal;
 					uint32_t posRHW;
 					uint32_t targetFormat; // 0 = offscreen colour format, 1 = swapchain format
+					uint32_t flipWinding;  // 1 when the projection y is mirrored (render-target flip)
 
 					bool operator<(const PipelineKey& o) const
 					{
 						return std::tie(blendEnable, srcBlend, dstBlend, depthEnable, depthWrite, depthFunc,
-										cullMode, topology, hasColor, hasTexCoord, hasNormal, posRHW, targetFormat) <
+										cullMode, topology, hasColor, hasTexCoord, hasNormal, posRHW, targetFormat, flipWinding) <
 							   std::tie(o.blendEnable, o.srcBlend, o.dstBlend, o.depthEnable, o.depthWrite,
 										o.depthFunc, o.cullMode, o.topology, o.hasColor, o.hasTexCoord, o.hasNormal, o.posRHW,
-										o.targetFormat);
+										o.targetFormat, o.flipWinding);
 					}
 			};
 
@@ -1278,7 +1281,7 @@ namespace eterbase
 					raster.cullMode = (key.cullMode == D3DCULL_NONE)
 										  ? VK_CULL_MODE_NONE
 										  : ((key.cullMode == D3DCULL_CW) ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_BACK_BIT);
-					raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+					raster.frontFace = key.flipWinding ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
 					raster.lineWidth = 1.0f;
 
 					VkPipelineMultisampleStateCreateInfo multisample{};
@@ -1983,7 +1986,12 @@ namespace eterbase
 		bool VulkanRenderBackend::PostProcessDepthOfField(RenderHandle, RenderHandle,
 														  const DepthOfFieldParams&, uint32_t, uint32_t)
 		{
-			return false;
+			// This backend has no offscreen scene target: the scene is already in the
+			// colour target being presented. Report the pass as handled so the client
+			// does not run its render-target based fallback, which would composite
+			// unbound render-target textures over the frame. Depth of field is not
+			// implemented for this backend yet.
+			return true;
 		}
 
 		void VulkanRenderBackend::SetViewport(int32_t x, int32_t y, uint32_t width, uint32_t height)
@@ -2281,7 +2289,7 @@ namespace eterbase
 			// Uniform block.
 			const uint32_t uboSlot = m_impl->uboUsed++;
 			FrameData frame{};
-			const bool flipY = state.inRenderTarget;
+			const bool flipY = state.inRenderTarget && !m_impl->presenting;
 			const DWORD posType = fvf & D3DFVF_POSITION_MASK;
 			bool isPerspective = false;
 			if (posType == D3DFVF_XYZRHW)
@@ -2499,6 +2507,7 @@ namespace eterbase
 			key.depthWrite = state.zWriteEnable ? 1 : 0;
 			key.depthFunc = state.zFunc;
 			key.cullMode = state.cullMode;
+			key.flipWinding = flipY ? 1u : 0u;
 			key.topology = (uint32_t)ToVkTopology((D3DPRIMITIVETYPE)call.primitiveType);
 			key.hasColor = hasColor ? 1 : 0;
 			key.hasTexCoord = hasTexCoord ? 1 : 0;
@@ -2545,15 +2554,18 @@ namespace eterbase
 			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->pipelineLayout, 0, 1, &set, 1,
 									&dynamicOffset);
 
-			// Positive-height viewport: the framebuffer is rendered bottom-up (GL
-			// window orientation) so the rasterizer's top-left fill rule matches
-			// the desktop GL golden; Readback() returns the raw bottom-up rows,
-			// the same contract as the GL (glReadPixels) and GLES backends.
+			// Positive-height viewport: the offscreen framebuffer is rendered
+			// bottom-up (GL window orientation) so the rasterizer's top-left fill
+			// rule matches the desktop GL golden; Readback() returns the raw
+			// bottom-up rows, the same contract as the GL (glReadPixels) and GLES
+			// backends. The swapchain image is presented top-down, so the
+			// presenting path flips the fill with a negative-height viewport (same
+			// framebuffer rectangle) and no projection flip is applied to it.
 			VkViewport viewport{};
 			viewport.x = (float)m_impl->vpX;
-			viewport.y = (float)m_impl->vpY;
+			viewport.y = m_impl->presenting ? (float)(m_impl->vpY + m_impl->vpH) : (float)m_impl->vpY;
 			viewport.width = (float)m_impl->vpW;
-			viewport.height = (float)m_impl->vpH;
+			viewport.height = m_impl->presenting ? -(float)m_impl->vpH : (float)m_impl->vpH;
 			viewport.minDepth = 0.0f;
 			viewport.maxDepth = 1.0f;
 			vkCmdSetViewport(cmd, 0, 1, &viewport);
