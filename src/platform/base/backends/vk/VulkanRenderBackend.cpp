@@ -32,8 +32,10 @@ namespace eterbase
 		namespace
 		{
 
-			constexpr uint32_t kMaxUboSlots = 4096;
-			constexpr uint32_t kVboBytes = 8u * 1024u * 1024u;
+			// Per-frame ring capacity: a measured in-game frame peaks at 2020
+			// uniform slots and 5.6 MiB of vertex/index data, so keep headroom.
+			constexpr uint32_t kMaxUboSlots = 8192;
+			constexpr uint32_t kVboBytes = 16u * 1024u * 1024u;
 
 			// --- Texture format conversion -------------------------------------
 			// The seam hands D3DFORMAT values; the backend expands every supported
@@ -2051,6 +2053,17 @@ namespace eterbase
 					vkQueueSubmit(m_impl->queue, 1, &submit, VK_NULL_HANDLE);
 					vkQueueWaitIdle(m_impl->queue);
 				}
+			}
+			// The uniform and vertex rings are per-frame scratch: rewind them
+			// before this frame records anything. Invariant: every path that
+			// ends a frame drains the queue (Present() and Readback() both end
+			// in vkQueueWaitIdle, SubmitOneTime() waits too, and a frame still
+			// recorded was just submitted and waited above), so no in-flight
+			// command buffer still reads the previous frame's slots.
+			if (!m_impl->cmdRecording)
+			{
+				m_impl->uboUsed = 0;
+				m_impl->vboUsed = 0;
 			}
 			if (!m_impl->swapchain) return;
 			// A window resize changes the surface's current extent: recreate the
