@@ -94,6 +94,10 @@ namespace eterbase
 				bool m_defaultCaptured = false;
 				mutable bool m_capsLoaded = false;
 				mutable RenderCaps m_caps{};
+				mutable bool m_borderClampSupported = false;
+				mutable bool m_borderClampWarned = false;
+				uint32_t m_sampler0 = 0;
+				uint32_t m_sampler1 = 0;
 
 				uint32_t m_program = 0;
 				bool m_programTried = false;

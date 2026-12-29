@@ -693,9 +693,13 @@ namespace eterbase
 				VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
 				VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
 				std::map<PipelineKey, VkPipeline> pipelines;
-				std::map<uint32_t, VkSampler> samplers;
-				std::map<uint64_t, VkDescriptorSet> textureSets;
-				std::map<uint64_t, VkDescriptorSet> textureSets1;
+				std::map<uint64_t, VkSampler> samplers;
+				// Descriptor sets keyed on (slot, slot generation, sampler key):
+				// the sampler cache key encodes every sampler state bit so two
+				// states that differ only in wrap/border/filter cannot alias.
+				std::map<std::tuple<uint32_t, uint32_t, uint64_t>, VkDescriptorSet> textureSets;
+				std::map<std::tuple<uint32_t, uint32_t, uint64_t>, VkDescriptorSet> textureSets1;
+				bool customBorderSupported = false;
 				VkShaderModule vertModule = VK_NULL_HANDLE;
 				VkShaderModule fragModule = VK_NULL_HANDLE;
 
@@ -1726,9 +1730,9 @@ namespace eterbase
 					if (it != dofSets.end()) return it->second;
 
 					VkSampler sceneSampler = GetSampler(D3DTADDRESS_CLAMP, D3DTADDRESS_CLAMP,
-														D3DTEXF_LINEAR, D3DTEXF_LINEAR);
+														D3DTEXF_LINEAR, D3DTEXF_LINEAR, 0);
 					VkSampler depthSampler = GetSampler(D3DTADDRESS_CLAMP, D3DTADDRESS_CLAMP,
-														D3DTEXF_POINT, D3DTEXF_POINT);
+														D3DTEXF_POINT, D3DTEXF_POINT, 0);
 					if (!sceneSampler || !depthSampler || !dofSetLayout) return VK_NULL_HANDLE;
 
 					VkDescriptorSetAllocateInfo alloc{};
@@ -1762,12 +1766,28 @@ namespace eterbase
 					return set;
 				}
 
-				VkSampler GetSampler(uint32_t wrapS, uint32_t wrapT, uint32_t mag, uint32_t min)
+				VkSampler GetSampler(uint32_t wrapS, uint32_t wrapT, uint32_t mag, uint32_t min,
+									 uint32_t borderColor, uint64_t* outKey = nullptr)
 				{
-					const uint32_t key = (wrapS & 3u) | ((wrapT & 3u) << 2) | ((mag & 1u) << 4) | ((min & 1u) << 5);
+					// Full state key: addressing modes are 3 bits each (WRAP,
+					// MIRROR, CLAMP, BORDER, MIRRORONCE), filters 3 bits, and the
+					// border colour is the full D3DCOLOR.
+					const uint64_t key = (uint64_t)(wrapS & 0x7u) |
+										 ((uint64_t)(wrapT & 0x7u) << 3) |
+										 ((uint64_t)(mag & 0x7u) << 6) |
+										 ((uint64_t)(min & 0x7u) << 9) |
+										 ((uint64_t)borderColor << 12);
+					if (outKey) *outKey = key;
 					auto it = samplers.find(key);
 					if (it != samplers.end()) return it->second;
 
+					auto addressMode = [&](uint32_t mode) -> VkSamplerAddressMode {
+						if (mode == D3DTADDRESS_CLAMP) return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+						if (mode == D3DTADDRESS_BORDER)
+							return customBorderSupported ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER
+														 : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+						return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+					};
 					VkSamplerCreateInfo info{};
 					info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
 					info.magFilter = (mag == D3DTEXF_POINT) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
@@ -1776,16 +1796,27 @@ namespace eterbase
 					// (NEAREST_MIPMAP_NEAREST vs LINEAR_MIPMAP_LINEAR); mirror it.
 					info.mipmapMode = (min == D3DTEXF_POINT) ? VK_SAMPLER_MIPMAP_MODE_NEAREST
 															 : VK_SAMPLER_MIPMAP_MODE_LINEAR;
-					info.addressModeU = (wrapS == D3DTADDRESS_CLAMP || wrapS == D3DTADDRESS_BORDER)
-											? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT;
+					info.addressModeU = addressMode(wrapS);
 					info.addressModeW = info.addressModeU;
-					info.addressModeV = (wrapT == D3DTADDRESS_CLAMP || wrapT == D3DTADDRESS_BORDER)
-											? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT;
+					info.addressModeV = addressMode(wrapT);
 					info.anisotropyEnable = VK_FALSE;
 					info.maxAnisotropy = 1.0f;
 					info.compareEnable = VK_FALSE;
 					info.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
 					info.unnormalizedCoordinates = VK_FALSE;
+					VkSamplerCustomBorderColorCreateInfoEXT customBorder{};
+					if (customBorderSupported &&
+						(wrapS == D3DTADDRESS_BORDER || wrapT == D3DTADDRESS_BORDER))
+					{
+						customBorder.sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
+						customBorder.customBorderColor.float32[0] = ((borderColor >> 16) & 0xFF) / 255.0f;
+						customBorder.customBorderColor.float32[1] = ((borderColor >> 8) & 0xFF) / 255.0f;
+						customBorder.customBorderColor.float32[2] = (borderColor & 0xFF) / 255.0f;
+						customBorder.customBorderColor.float32[3] = ((borderColor >> 24) & 0xFF) / 255.0f;
+						customBorder.format = VK_FORMAT_R8G8B8A8_UNORM;
+						info.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+						info.pNext = &customBorder;
+					}
 					VkSampler sampler = VK_NULL_HANDLE;
 					if (vkCreateSampler(device, &info, nullptr, &sampler) != VK_SUCCESS)
 						return VK_NULL_HANDLE;
@@ -1794,12 +1825,11 @@ namespace eterbase
 				}
 
 				VkDescriptorSet GetTextureSet(uint32_t slotIndex, uint32_t generation,
-											  const TextureResource& texture, VkSampler sampler)
+											  const TextureResource& texture, uint64_t samplerKey, VkSampler sampler)
 				{
-					const uint32_t samplerKey = (uint32_t)(uintptr_t)sampler & 0xFFFFu;
 					// The generation keeps a recycled slot from reusing a descriptor
 					// set that still points at the destroyed image view.
-					const uint64_t key = ((uint64_t)slotIndex << 48) | ((uint64_t)generation << 32) | samplerKey;
+					const std::tuple<uint32_t, uint32_t, uint64_t> key{slotIndex, generation, samplerKey};
 					auto it = textureSets.find(key);
 					if (it != textureSets.end()) return it->second;
 
@@ -1841,10 +1871,9 @@ namespace eterbase
 				}
 
 				VkDescriptorSet GetTextureSet1(uint32_t slotIndex, uint32_t generation,
-											   const TextureResource& texture, VkSampler sampler)
+											   const TextureResource& texture, uint64_t samplerKey, VkSampler sampler)
 				{
-					const uint32_t samplerKey = (uint32_t)(uintptr_t)sampler & 0xFFFFu;
-					const uint64_t key = ((uint64_t)slotIndex << 48) | ((uint64_t)generation << 32) | samplerKey;
+					const std::tuple<uint32_t, uint32_t, uint64_t> key{slotIndex, generation, samplerKey};
 					auto it = textureSets1.find(key);
 					if (it != textureSets1.end()) return it->second;
 
@@ -2121,12 +2150,47 @@ namespace eterbase
 					deviceInfo.pQueueCreateInfos = &queueInfo;
 					// The swapchain extension is only requested when a presentation
 					// surface was attached before the device was created.
-					const char* deviceExtensions[1] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+					std::vector<const char*> deviceExtensions;
 					if (surface)
+						deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+					// Custom border colour: lets a sampler return D3D9's
+					// D3DTADDRESS_BORDER colour without shader emulation.
+					customBorderSupported = false;
+					VkPhysicalDeviceCustomBorderColorFeaturesEXT customBorderFeature{};
+					customBorderFeature.sType =
+						VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
+					VkPhysicalDeviceFeatures2 availableFeatures{};
+					availableFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+					availableFeatures.pNext = &customBorderFeature;
+					uint32_t deviceExtensionCount = 0;
+					vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &deviceExtensionCount, nullptr);
+					std::vector<VkExtensionProperties> deviceExtensionProps(deviceExtensionCount);
+					if (deviceExtensionCount > 0)
+						vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &deviceExtensionCount,
+															 deviceExtensionProps.data());
+					bool hasCustomBorder = false;
+					for (const VkExtensionProperties& prop : deviceExtensionProps)
 					{
-						deviceInfo.enabledExtensionCount = 1;
-						deviceInfo.ppEnabledExtensionNames = deviceExtensions;
+						if (std::strcmp(prop.extensionName, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME) == 0)
+							hasCustomBorder = true;
 					}
+					if (hasCustomBorder)
+					{
+						vkGetPhysicalDeviceFeatures2(physicalDevice, &availableFeatures);
+						customBorderSupported = customBorderFeature.customBorderColors == VK_TRUE;
+					}
+					if (customBorderSupported)
+					{
+						deviceExtensions.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+						deviceInfo.pNext = &availableFeatures;
+						availableFeatures.features = VkPhysicalDeviceFeatures{};
+						customBorderFeature.customBorderColors = VK_TRUE;
+						customBorderFeature.customBorderColorWithoutFormat =
+							customBorderFeature.customBorderColorWithoutFormat ? VK_TRUE : VK_FALSE;
+					}
+					deviceInfo.enabledExtensionCount = (uint32_t)deviceExtensions.size();
+					deviceInfo.ppEnabledExtensionNames =
+						deviceExtensions.empty() ? nullptr : deviceExtensions.data();
 					if (vkCreateDevice(physicalDevice, &deviceInfo, nullptr, &device) != VK_SUCCESS)
 					{
 						std::fprintf(stderr, "[VK] vkCreateDevice failed\n");
@@ -3562,16 +3626,19 @@ namespace eterbase
 			VkDescriptorSet set = VK_NULL_HANDLE;
 			if (useTexture)
 			{
+				uint64_t samplerKey = 0;
 				VkSampler vkSampler = m_impl->GetSampler(sampler.addressU, sampler.addressV, sampler.magFilter,
-														sampler.minFilter);
+														 sampler.minFilter, sampler.borderColor, &samplerKey);
 				const uint32_t slotIndex = state.textures[0].id;
-				set = m_impl->GetTextureSet(slotIndex, state.textures[0].generation, texture->texture, vkSampler);
+				set = m_impl->GetTextureSet(slotIndex, state.textures[0].generation, texture->texture,
+											samplerKey, vkSampler);
 			}
 			else
 			{
+				uint64_t samplerKey = 0;
 				VkSampler vkSampler = m_impl->GetSampler(D3DTADDRESS_CLAMP, D3DTADDRESS_CLAMP, D3DTEXF_POINT,
-														D3DTEXF_POINT);
-				set = m_impl->GetTextureSet(0xFFFFFFFEu, 0, m_impl->dummyTexture.texture, vkSampler);
+														 D3DTEXF_POINT, 0, &samplerKey);
+				set = m_impl->GetTextureSet(0xFFFFFFFEu, 0, m_impl->dummyTexture.texture, samplerKey, vkSampler);
 			}
 			if (!set) return;
 
@@ -3579,16 +3646,20 @@ namespace eterbase
 			VkDescriptorSet set1 = VK_NULL_HANDLE;
 			if (useTexture1)
 			{
+				uint64_t samplerKey1 = 0;
 				VkSampler vkSampler1 = m_impl->GetSampler(sampler1.addressU, sampler1.addressV,
-														  sampler1.magFilter, sampler1.minFilter);
+														  sampler1.magFilter, sampler1.minFilter,
+														  sampler1.borderColor, &samplerKey1);
 				set1 = m_impl->GetTextureSet1(state.textures[1].id, state.textures[1].generation,
-											  texture1->texture, vkSampler1);
+											  texture1->texture, samplerKey1, vkSampler1);
 			}
 			else
 			{
+				uint64_t samplerKey1 = 0;
 				VkSampler vkSampler1 = m_impl->GetSampler(D3DTADDRESS_CLAMP, D3DTADDRESS_CLAMP, D3DTEXF_POINT,
-														  D3DTEXF_POINT);
-				set1 = m_impl->GetTextureSet1(0xFFFFFFFEu, 0, m_impl->dummyTexture.texture, vkSampler1);
+														  D3DTEXF_POINT, 0, &samplerKey1);
+				set1 = m_impl->GetTextureSet1(0xFFFFFFFEu, 0, m_impl->dummyTexture.texture, samplerKey1,
+											  vkSampler1);
 			}
 			if (!set1) return;
 

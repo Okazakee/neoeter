@@ -635,17 +635,20 @@ void main()
 			if (maxTexture < 0) maxTexture = 0;
 
 			bool s3tc = false;
+			bool borderClamp = false;
 			GLint numExtensions = 0;
 			glGetIntegerv(GL_NUM_EXTENSIONS, &numExtensions);
 			for (GLint i = 0; i < numExtensions; ++i)
 			{
 				const char* name = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, (GLuint)i));
-				if (name && std::strstr(name, "GL_EXT_texture_compression_s3tc"))
-				{
+				if (!name) continue;
+				if (std::strstr(name, "GL_EXT_texture_compression_s3tc"))
 					s3tc = true;
-					break;
-				}
+				if (std::strstr(name, "GL_EXT_texture_border_clamp") ||
+					std::strstr(name, "GL_OES_texture_border_clamp"))
+					borderClamp = true;
 			}
+			m_borderClampSupported = borderClamp;
 
 			m_caps.maxTextureSize = static_cast<uint32_t>(maxTexture);
 			m_caps.dxt1 = s3tc;
@@ -1284,6 +1287,7 @@ void main()
 		void GLESRenderBackend::ApplyState(const RenderState& state)
 		{
 			EnsureDefaultFramebuffer();
+			EnsureCaps();
 			if (!EnsureProgram()) return;
 			glUseProgram(m_program);
 
@@ -1413,14 +1417,35 @@ void main()
 				glBindTexture(GL_TEXTURE_2D, texture->glName);
 				glUniform1i(m_uTexture, 0);
 
-				// Sampler state. GLES 3.0 has no border colour: D3DTADDRESS_BORDER
-				// falls back to CLAMP_TO_EDGE (documented gap).
-				const GLint wrapS = (sampler.addressU == D3DTADDRESS_CLAMP || sampler.addressU == D3DTADDRESS_BORDER)
-										? GL_CLAMP_TO_EDGE : GL_REPEAT;
-				const GLint wrapT = (sampler.addressV == D3DTADDRESS_CLAMP || sampler.addressV == D3DTADDRESS_BORDER)
-										? GL_CLAMP_TO_EDGE : GL_REPEAT;
+				// Sampler state. GLES 3.0 has no border colour in core; the
+				// EXT_texture_border_clamp / OES_texture_border_clamp extension
+				// supplies CLAMP_TO_BORDER_EXT and TEXTURE_BORDER_COLOR_EXT.
+				const bool borderU = sampler.addressU == D3DTADDRESS_BORDER;
+				const bool borderV = sampler.addressV == D3DTADDRESS_BORDER;
+				if ((borderU || borderV) && !m_borderClampSupported && !m_borderClampWarned)
+				{
+					m_borderClampWarned = true;
+					std::fprintf(stderr,
+								 "[GLES] texture border clamp unsupported; D3DTADDRESS_BORDER falls back to clamp\n");
+				}
+				GLint wrapS = GL_REPEAT;
+				if (sampler.addressU == D3DTADDRESS_CLAMP) wrapS = GL_CLAMP_TO_EDGE;
+				else if (borderU) wrapS = m_borderClampSupported ? 0x812D : GL_CLAMP_TO_EDGE;
+				GLint wrapT = GL_REPEAT;
+				if (sampler.addressV == D3DTADDRESS_CLAMP) wrapT = GL_CLAMP_TO_EDGE;
+				else if (borderV) wrapT = m_borderClampSupported ? 0x812D : GL_CLAMP_TO_EDGE;
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapS);
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
+				if ((borderU || borderV) && m_borderClampSupported)
+				{
+					const DWORD c = sampler.borderColor;
+					const GLfloat border[4] = {
+						((c >> 16) & 0xFF) / 255.0f,
+						((c >> 8) & 0xFF) / 255.0f,
+						(c & 0xFF) / 255.0f,
+						((c >> 24) & 0xFF) / 255.0f};
+					glTexParameterfv(GL_TEXTURE_2D, 0x1004 /* GL_TEXTURE_BORDER_COLOR_EXT */, border);
+				}
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
 								(sampler.magFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR);
 				if (state.textureHasMips[0])
@@ -1488,12 +1513,32 @@ void main()
 				glActiveTexture(GL_TEXTURE1);
 				glBindTexture(GL_TEXTURE_2D, texture1->glName);
 				glUniform1i(m_uTexture1, 1);
-				const GLint wrapS = (sampler1.addressU == D3DTADDRESS_CLAMP || sampler1.addressU == D3DTADDRESS_BORDER)
-										? GL_CLAMP_TO_EDGE : GL_REPEAT;
-				const GLint wrapT = (sampler1.addressV == D3DTADDRESS_CLAMP || sampler1.addressV == D3DTADDRESS_BORDER)
-										? GL_CLAMP_TO_EDGE : GL_REPEAT;
+				const bool borderU1 = sampler1.addressU == D3DTADDRESS_BORDER;
+				const bool borderV1 = sampler1.addressV == D3DTADDRESS_BORDER;
+				if ((borderU1 || borderV1) && !m_borderClampSupported && !m_borderClampWarned)
+				{
+					m_borderClampWarned = true;
+					std::fprintf(stderr,
+								 "[GLES] texture border clamp unsupported; D3DTADDRESS_BORDER falls back to clamp\n");
+				}
+				GLint wrapS = GL_REPEAT;
+				if (sampler1.addressU == D3DTADDRESS_CLAMP) wrapS = GL_CLAMP_TO_EDGE;
+				else if (borderU1) wrapS = m_borderClampSupported ? 0x812D : GL_CLAMP_TO_EDGE;
+				GLint wrapT = GL_REPEAT;
+				if (sampler1.addressV == D3DTADDRESS_CLAMP) wrapT = GL_CLAMP_TO_EDGE;
+				else if (borderV1) wrapT = m_borderClampSupported ? 0x812D : GL_CLAMP_TO_EDGE;
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapS);
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
+				if ((borderU1 || borderV1) && m_borderClampSupported)
+				{
+					const DWORD c = sampler1.borderColor;
+					const GLfloat border[4] = {
+						((c >> 16) & 0xFF) / 255.0f,
+						((c >> 8) & 0xFF) / 255.0f,
+						(c & 0xFF) / 255.0f,
+						((c >> 24) & 0xFF) / 255.0f};
+					glTexParameterfv(GL_TEXTURE_2D, 0x1004 /* GL_TEXTURE_BORDER_COLOR_EXT */, border);
+				}
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
 								(sampler1.magFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR);
 				if (state.textureHasMips[1])

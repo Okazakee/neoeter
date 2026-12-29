@@ -819,6 +819,50 @@ namespace
 		UnbindTexture(texture);
 	}
 
+	// G3.1: D3DTADDRESS_BORDER with the border colour (white and an ARGB
+	// colour) outside the [0,1] texture coordinate range. The texture is a
+	// solid interior colour so any clamp-to-edge fallback is visible.
+	void SceneTextureBorder(Renderer& renderer)
+	{
+		Ortho(renderer);
+		LPDIRECT3DTEXTURE9 texture = MakeCheckerTexture(
+			renderer.Device(), 8, 8, D3DCOLOR_ARGB(255, 60, 180, 90),
+			D3DCOLOR_ARGB(255, 60, 180, 90));
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_BORDER);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
+
+		// UV range outside [0,1] on all sides; the -0.55..1.55 range keeps
+		// pixel centres off the exact u=0/1 and v=0/1 tie lines.
+		// Left quad: opaque white border.
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_BORDERCOLOR, 0xFFFFFFFF);
+		std::vector<Vertex> left = Quad(0.0f, 0.0f, 76.0f, 120.0f, -0.5f,
+			D3DCOLOR_ARGB(255, 255, 255, 255), -0.55f, -0.55f, 1.55f, 1.55f);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2, left);
+
+		// Right quad: 0x80204060 (A=0x80, R=0x20, G=0x40, B=0x60).
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_BORDERCOLOR, 0x80204060);
+		std::vector<Vertex> right = Quad(84.0f, 0.0f, 160.0f, 120.0f, -0.5f,
+			D3DCOLOR_ARGB(255, 255, 255, 255), -0.55f, -0.55f, 1.55f, 1.55f);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2, right);
+		UnbindTexture(texture);
+	}
+
+	bool VerifyTextureBorder(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "texture_border/left_border", 8, 60, 255, 255, 255, 255, 2);
+		ok &= ProbePixelBytes(image, "texture_border/left_top", 38, 8, 255, 255, 255, 255, 2);
+		ok &= ProbePixelBytes(image, "texture_border/left_inside", 38, 60, 60, 180, 90, 255, 2);
+		ok &= ProbePixelBytes(image, "texture_border/right_border", 92, 60, 0x20, 0x40, 0x60, 0x80, 2);
+		ok &= ProbePixelBytes(image, "texture_border/right_bottom", 122, 112, 0x20, 0x40, 0x60, 0x80, 2);
+		ok &= ProbePixelBytes(image, "texture_border/right_inside", 122, 60, 60, 180, 90, 255, 2);
+		return ok;
+	}
+
 	void SceneTextureMip(Renderer& renderer)
 	{
 		Ortho(renderer);
@@ -1834,6 +1878,7 @@ namespace
 		{"texture_linear", SceneTextureLinear},
 		{"texture_16bit", SceneTexture16Bit},
 		{"texture_dxt1", SceneTextureDxt1},
+		{"texture_border", SceneTextureBorder, VerifyTextureBorder},
 		{"texture_mip", SceneTextureMip},
 		{"incremental_state", SceneIncrementalState},
 		{"incremental_overdraw", SceneIncrementalOverdraw},
