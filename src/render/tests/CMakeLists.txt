@@ -47,11 +47,13 @@ if(UNIX)
     if(NEOETER_RENDERER STREQUAL "VK")
         find_package(Vulkan REQUIRED)
         set(_GOLDEN_SOURCES render_golden.cpp support/OffscreenVK.cpp support/Png.cpp)
+        set(_OFFSCREEN_SOURCE support/OffscreenVK.cpp)
         set(_GOLDEN_GL_LIBS Vulkan::Vulkan)
         set(_GOLDEN_READY TRUE)
     elseif(NEOETER_RENDERER STREQUAL "GLES")
         find_library(GLESV2_LIBRARY NAMES GLESv2 REQUIRED)
         set(_GOLDEN_SOURCES render_golden.cpp support/OffscreenGL.cpp support/Png.cpp)
+        set(_OFFSCREEN_SOURCE support/OffscreenGL.cpp)
         set(_GOLDEN_GL_LIBS ${GLESV2_LIBRARY} OpenGL::EGL)
         if(TARGET OpenGL::EGL)
             set(_GOLDEN_READY TRUE)
@@ -60,6 +62,7 @@ if(UNIX)
         endif()
     else()
         set(_GOLDEN_SOURCES render_golden.cpp support/OffscreenGL.cpp support/Png.cpp)
+        set(_OFFSCREEN_SOURCE support/OffscreenGL.cpp)
         set(_GOLDEN_GL_LIBS OpenGL::GL OpenGL::EGL)
         if(TARGET OpenGL::GL AND TARGET OpenGL::EGL)
             set(_GOLDEN_READY TRUE)
@@ -90,6 +93,13 @@ if(UNIX)
             PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
 
         add_test(NAME render_golden COMMAND test_render_golden)
+
+        # Capability honesty (P1-4 G4.2): same offscreen harness, no rendering.
+        add_executable(test_render_caps test_render_caps.cpp ${_OFFSCREEN_SOURCE})
+        target_link_libraries(test_render_caps PRIVATE neoeter_render ${_GOLDEN_GL_LIBS})
+        target_include_directories(test_render_caps PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_options(test_render_caps PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+        add_test(NAME render_caps COMMAND test_render_caps)
         if(NEOETER_RENDERER STREQUAL "VK")
             # Pin the software Vulkan device (lavapipe) for the golden baseline.
             set_tests_properties(render_golden PROPERTIES
@@ -104,6 +114,11 @@ if(UNIX)
             set_tests_properties(render_golden_validation PROPERTIES
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 300
+            )
+            # Capability honesty (P1-4 G4.2) on the pinned software device.
+            set_tests_properties(render_caps PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 60
             )
             # Swapchain presentation smoke test (hidden SDL window + VkSurfaceKHR).
             add_executable(test_vulkan_present test_vulkan_present.cpp)
@@ -122,6 +137,10 @@ if(UNIX)
             set_tests_properties(render_golden PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 180
+            )
+            set_tests_properties(render_caps PROPERTIES
+                ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 60
             )
         endif()
     else()

@@ -236,6 +236,11 @@ class IRenderBackend
 											 const DepthOfFieldParams& params,
 											 uint32_t width, uint32_t height) = 0;
 		virtual void SetViewport(int32_t x, int32_t y, uint32_t width, uint32_t height) = 0;
+		// Clears the whole bound target. D3D9's Count/pRects are ignored (the
+		// façade clears the full target; no client draws with rects: documented
+		// exception). D3DCLEAR_STENCIL is a no-op on every backend because no
+		// depth attachment carries a stencil aspect (GL/GLES depth16, Vulkan
+		// D32_SFLOAT) and Caps().twoSidedStencil is false.
 		virtual void Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil) = 0;
 
 		virtual void BeginFrame() = 0;

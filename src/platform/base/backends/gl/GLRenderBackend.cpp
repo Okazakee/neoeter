@@ -942,10 +942,11 @@ void main()
 			m_caps.maxTextureSize = static_cast<uint32_t>(maxTexture);
 			m_caps.dxt1 = s3tc;
 			m_caps.dxt5 = s3tc;
-			// Stencil and separate-alpha-blend state are not part of the seam
-			// (G4.2 truthfulness lands with the stencil capability work).
-			m_caps.twoSidedStencil = true;
-			m_caps.separateAlphaBlend = true;
+			// Stencil and separate-alpha-blend state are not part of the seam,
+			// and no backend allocates stencil storage (depth16 on GL/GLES,
+			// D32_SFLOAT on Vulkan): the capability must be honest (G4.2).
+			m_caps.twoSidedStencil = false;
+			m_caps.separateAlphaBlend = false;
 			// The GL backend is the fixed-function reference implementation.
 			m_caps.fixedFunction = true;
 			// glPolygonMode(GL_LINE/GL_POINT) is available in desktop GL.
