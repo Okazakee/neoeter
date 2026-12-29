@@ -60,6 +60,9 @@ if(NEOETER_RENDERER STREQUAL "VK")
     # The window layer still creates a desktop GL context until a Vulkan
     # swapchain exists, so MSWindow.cpp keeps its GL symbols.
     set(_NEOETER_RENDER_LIB Vulkan::Vulkan OpenGL::GL)
+elseif(NEOETER_RENDERER STREQUAL "GLES")
+    find_library(GLESV2_LIBRARY NAMES GLESv2 REQUIRED)
+    set(_NEOETER_RENDER_LIB ${GLESV2_LIBRARY})
 else()
     set(_NEOETER_RENDER_LIB OpenGL::GL)
 endif()

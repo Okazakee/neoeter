@@ -2,7 +2,8 @@
 //
 // The backend is chosen at configure time: one binary per backend, no runtime
 // #if maze. OPENMT2_RENDERER_GL selects the desktop OpenGL backend,
-// OPENMT2_RENDERER_VK the Vulkan backend; the build defines exactly one.
+// OPENMT2_RENDERER_VK the Vulkan backend, OPENMT2_RENDERER_GLES the OpenGL ES 3
+// backend; the build defines exactly one.
 
 #include <Neoeter/Platform/RenderBackend.h>
 
@@ -68,4 +69,23 @@ void Platform_ResetRenderBackend()
 	gs_renderBackend = nullptr;
 }
 
-#endif // OPENMT2_RENDERER_GL || OPENMT2_RENDERER_VK
+#elif defined(OPENMT2_RENDERER_GLES)
+
+#include "backends/gles/GLESRenderBackend.h"
+
+static eterbase::gles::GLESRenderBackend* gs_renderBackend = nullptr;
+
+IRenderBackend& Platform_GetRenderBackend()
+{
+	if (!gs_renderBackend)
+		gs_renderBackend = new eterbase::gles::GLESRenderBackend();
+	return *gs_renderBackend;
+}
+
+void Platform_ResetRenderBackend()
+{
+	delete gs_renderBackend;
+	gs_renderBackend = nullptr;
+}
+
+#endif // OPENMT2_RENDERER_GL || OPENMT2_RENDERER_VK || OPENMT2_RENDERER_GLES
