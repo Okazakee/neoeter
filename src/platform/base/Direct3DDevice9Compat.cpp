@@ -12,9 +12,9 @@ void* g_pfnForceLinkImageLoader[] = {
 	(void*)&Platform_GetImageInfo,
 	(void*)&Platform_DecodeImage};
 
-// The renderer, not the platform, selects this translation unit: the GL
-// compatibility facade is the Windows path too.
-#if defined(OPENMT2_RENDERER_GL)
+// The renderer, not the platform, selects this translation unit: the D3D9
+// compatibility facade is backend-agnostic (desktop GL and Vulkan).
+#if defined(OPENMT2_RENDERER_GL) || defined(OPENMT2_RENDERER_VK)
 #include <Neoeter/Platform/RenderBackend.h>
 #include <algorithm>
 #include <cstring>
@@ -1212,4 +1212,4 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType,
 	return S_OK;
 }
 
-#endif // OPENMT2_RENDERER_GL
+#endif // OPENMT2_RENDERER_GL || OPENMT2_RENDERER_VK

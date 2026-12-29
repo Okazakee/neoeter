@@ -228,6 +228,25 @@ class IRenderBackend
 		virtual void BeginFrame() = 0;
 		virtual void Present() = 0;
 
+		// Optional presentation surface. The window layer creates the native
+		// surface (a VkSurfaceKHR for Vulkan) and hands it to the backend; the
+		// backend then renders into the swapchain and presents in Present().
+		// Backends without a swapchain keep the defaults. `extensions` are the
+		// instance extensions the window system needs (e.g. VK_KHR_wayland_surface).
+		virtual void* GetNativeInstance(const char* const* extensions, uint32_t count)
+		{
+			(void)extensions;
+			(void)count;
+			return nullptr;
+		}
+		virtual bool AttachSurface(void* nativeSurface, uint32_t width, uint32_t height)
+		{
+			(void)nativeSurface;
+			(void)width;
+			(void)height;
+			return false;
+		}
+
 		// Binds a stage texture immediately, preserving the D3D9 façade's
 		// SetTexture timing.
 		virtual void BindStageTexture(uint32_t stage, RenderHandle texture) = 0;
@@ -239,6 +258,9 @@ class IRenderBackend
 		virtual void Draw(const DrawCall& call) = 0;
 
 		// The only readback entry point: screenshots and conformance.
+		// Row order contract (all backends): raw bottom-up rows, starting at
+		// the bottom-left of the frame, like glReadPixels. Callers that need
+		// top-down images flip the rows themselves.
 		virtual bool Readback(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
 							  uint32_t* outArgb) = 0;
 };
@@ -246,6 +268,11 @@ class IRenderBackend
 // Process-wide backend, selected at configure time. Created on first use
 // so headless tests that never draw do not need a GL context.
 IRenderBackend& Platform_GetRenderBackend();
+
+// Destroys the process-wide backend. Tests call it before the window system
+// shuts down so GPU resources are released while the display connection is
+// still alive.
+void Platform_ResetRenderBackend();
 
 void Platform_PushLightingDisabled();
 void Platform_PopLightingDisabled();

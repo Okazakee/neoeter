@@ -44,19 +44,30 @@ endforeach()
 if(UNIX)
     find_package(OpenGL QUIET COMPONENTS OpenGL EGL)
     find_package(ZLIB QUIET)
+    if(NEOETER_RENDERER STREQUAL "VK")
+        find_package(Vulkan REQUIRED)
+        set(_GOLDEN_SOURCES render_golden.cpp support/OffscreenVK.cpp support/Png.cpp)
+        set(_GOLDEN_GL_LIBS Vulkan::Vulkan)
+        set(_GOLDEN_READY TRUE)
+    else()
+        set(_GOLDEN_SOURCES render_golden.cpp support/OffscreenGL.cpp support/Png.cpp)
+        set(_GOLDEN_GL_LIBS OpenGL::GL OpenGL::EGL)
+        if(TARGET OpenGL::GL AND TARGET OpenGL::EGL)
+            set(_GOLDEN_READY TRUE)
+        else()
+            set(_GOLDEN_READY FALSE)
+        endif()
+    endif()
 
-    if(TARGET OpenGL::GL AND TARGET OpenGL::EGL AND ZLIB_FOUND)
+    if(_GOLDEN_READY AND ZLIB_FOUND)
         add_executable(test_render_golden
-            render_golden.cpp
-            support/OffscreenGL.cpp
-            support/Png.cpp
+            ${_GOLDEN_SOURCES}
         )
 
         target_link_libraries(test_render_golden
             PRIVATE
                 neoeter_render
-                OpenGL::GL
-                OpenGL::EGL
+                ${_GOLDEN_GL_LIBS}
                 ZLIB::ZLIB
         )
 
@@ -70,10 +81,40 @@ if(UNIX)
             PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
 
         add_test(NAME render_golden COMMAND test_render_golden)
-        set_tests_properties(render_golden PROPERTIES
-            ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
-            TIMEOUT 180
-        )
+        if(NEOETER_RENDERER STREQUAL "VK")
+            # Pin the software Vulkan device (lavapipe) for the golden baseline.
+            set_tests_properties(render_golden PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 180
+            )
+            # Same scenes under the Khronos validation layer: any validation
+            # message fails the test (skipped when the layer is not installed).
+            add_test(NAME render_golden_validation
+                COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_validation.sh $<TARGET_FILE:test_render_golden>
+            )
+            set_tests_properties(render_golden_validation PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 300
+            )
+            # Swapchain presentation smoke test (hidden SDL window + VkSurfaceKHR).
+            add_executable(test_vulkan_present test_vulkan_present.cpp)
+            target_link_libraries(test_vulkan_present PRIVATE neoeter_render Vulkan::Vulkan SDL2::SDL2)
+            target_include_directories(test_vulkan_present PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+            target_compile_options(test_vulkan_present PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+            add_test(NAME vulkan_present COMMAND test_vulkan_present)
+            set_tests_properties(vulkan_present PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+            add_test(NAME vulkan_present_validation
+                COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_validation.sh $<TARGET_FILE:test_vulkan_present>)
+            set_tests_properties(vulkan_present_validation PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+            # Resize mid-run: the swapchain must be recreated at the new extent.
+            add_test(NAME vulkan_present_resize COMMAND test_vulkan_present --resize)
+            set_tests_properties(vulkan_present_resize PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        else()
+            set_tests_properties(render_golden PROPERTIES
+                ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 180
+            )
+        endif()
     else()
         message(WARNING
             "EGL or zlib not found; skipping the headless render goldens (TA.4)")

@@ -49,6 +49,35 @@ else()
     set(PLATFORM_PORT_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/../adapters/posix/PlatformPort.cpp)
 endif()
 
+# Renderer backend: GL (desktop OpenGL, default) or VK (Vulkan, experimental).
+set(NEOETER_RENDERER "GL" CACHE STRING "Renderer backend: GL or VK")
+set_property(CACHE NEOETER_RENDERER PROPERTY STRINGS GL VK)
+if(NEOETER_RENDERER STREQUAL "VK")
+    find_package(Vulkan REQUIRED)
+    find_program(GLSLC_EXECUTABLE glslc REQUIRED)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(_VK_SHADER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/backends/vk/shaders)
+    set(_VK_GEN_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vk_shaders_generated.h)
+    add_custom_command(
+        OUTPUT ${_VK_GEN_HEADER}
+        COMMAND ${GLSLC_EXECUTABLE} -fshader-stage=vert ${_VK_SHADER_DIR}/fixed_function.vert -o ${CMAKE_CURRENT_BINARY_DIR}/fixed_function.vert.spv
+        COMMAND ${GLSLC_EXECUTABLE} -fshader-stage=frag ${_VK_SHADER_DIR}/fixed_function.frag -o ${CMAKE_CURRENT_BINARY_DIR}/fixed_function.frag.spv
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/backends/vk/embed_spirv.py ${_VK_GEN_HEADER}
+                kVertSpv=${CMAKE_CURRENT_BINARY_DIR}/fixed_function.vert.spv
+                kFragSpv=${CMAKE_CURRENT_BINARY_DIR}/fixed_function.frag.spv
+        DEPENDS ${_VK_SHADER_DIR}/fixed_function.vert ${_VK_SHADER_DIR}/fixed_function.frag ${CMAKE_CURRENT_SOURCE_DIR}/backends/vk/embed_spirv.py
+        COMMENT "Compiling Vulkan shaders to SPIR-V"
+        VERBATIM)
+    set_source_files_properties(${_VK_GEN_HEADER} PROPERTIES GENERATED TRUE)
+    set(_NEOETER_BACKEND_SOURCES backends/vk/VulkanRenderBackend.cpp ${_VK_GEN_HEADER})
+    set(_NEOETER_BACKEND_DEFINE OPENMT2_RENDERER_VK=1)
+    set(_NEOETER_RENDER_LIB Vulkan::Vulkan)
+else()
+    set(_NEOETER_BACKEND_SOURCES backends/gl/GLCompat.cpp backends/gl/GLRenderBackend.cpp)
+    set(_NEOETER_BACKEND_DEFINE OPENMT2_RENDERER_GL=1)
+    set(_NEOETER_RENDER_LIB OpenGL::GL)
+endif()
+
 set(ETERBASE_SOURCES
     CPostIt.cpp
     CRC32.cpp
@@ -72,8 +101,7 @@ set(ETERBASE_SOURCES
     Timer.cpp
     Utils.cpp
     Version.cpp
-    backends/gl/GLCompat.cpp
-    backends/gl/GLRenderBackend.cpp
+    ${_NEOETER_BACKEND_SOURCES}
     Poly/Base.cpp
     Poly/Poly.cpp
     Poly/Symbol.cpp
@@ -140,7 +168,7 @@ if(WIN32)
         _WINDOWS
         _CRT_SECURE_NO_WARNINGS
         OPENMT2_PLATFORM_WINDOWS=1
-        OPENMT2_RENDERER_GL=1
+        ${_NEOETER_BACKEND_DEFINE}
         OPENMT2_SDL_WINDOW=1
         USE_PLATFORM_D3D_COMPAT=1
         MS_WIN64
@@ -149,7 +177,7 @@ if(WIN32)
 else()
     target_compile_definitions(neoeter_platform_base PUBLIC
         OPENMT2_PLATFORM_LINUX=1
-        OPENMT2_RENDERER_GL=1
+        ${_NEOETER_BACKEND_DEFINE}
         OPENMT2_SDL_WINDOW=1
         _GNU_SOURCE
     )
@@ -165,12 +193,13 @@ target_include_directories(neoeter_platform_base
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/Poly
+        ${CMAKE_CURRENT_BINARY_DIR}
 )
 
 target_link_libraries(neoeter_platform_base
     PUBLIC
         ${LZO_LIBRARY}
-        $<$<PLATFORM_ID:Linux,Darwin>:OpenGL::GL>
+        $<$<PLATFORM_ID:Linux,Darwin>:${_NEOETER_RENDER_LIB}>
         # Windows has only GL 1.1 in opengl32.dll; the entry points above it are
         # loaded at runtime (Platform_LoadGLFunctions, T1.4).
         $<$<PLATFORM_ID:Windows>:opengl32>
