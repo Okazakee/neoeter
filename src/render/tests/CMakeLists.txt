@@ -107,6 +107,15 @@ if(UNIX)
         target_include_directories(test_render_capacity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_compile_options(test_render_capacity PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
         add_test(NAME render_capacity COMMAND test_render_capacity)
+
+        # Leftover state pins and the pipeline key matrix (P1-5 G5.4): stages
+        # 2-7 ignored, COLORVERTEX inert, D3DTA aliases, PSIZE skip, and one
+        # single-field state variation per pipeline key field.
+        add_executable(test_render_pins test_render_pins.cpp support/Png.cpp ${_OFFSCREEN_SOURCE})
+        target_link_libraries(test_render_pins PRIVATE neoeter_render ${_GOLDEN_GL_LIBS} ZLIB::ZLIB)
+        target_include_directories(test_render_pins PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_options(test_render_pins PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+        add_test(NAME render_pins COMMAND test_render_pins)
         if(NEOETER_RENDERER STREQUAL "VK")
             # Pin the software Vulkan device (lavapipe) for the golden baseline.
             set_tests_properties(render_golden PROPERTIES
@@ -131,6 +140,10 @@ if(UNIX)
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 120
             )
+            set_tests_properties(render_pins PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 120
+            )
             # Swapchain presentation smoke test (hidden SDL window + VkSurfaceKHR).
             add_executable(test_vulkan_present test_vulkan_present.cpp)
             target_link_libraries(test_vulkan_present PRIVATE neoeter_render Vulkan::Vulkan SDL2::SDL2)
@@ -148,6 +161,9 @@ if(UNIX)
             set_tests_properties(render_golden PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 180
+            )
+            set_tests_properties(render_caps render_capacity render_pins PROPERTIES
+                ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
             )
             set_tests_properties(render_caps PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
