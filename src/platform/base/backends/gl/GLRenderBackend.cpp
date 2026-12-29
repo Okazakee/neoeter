@@ -95,6 +95,156 @@ namespace eterbase
 			// carried in the snapshot for a future program-synthesising backend.
 			constexpr uint32_t kAppliedStages = 2;
 
+			// D3DTOP operations expressible exactly by one GL_COMBINE stage
+			// operation. Everything else uses the fragment-shader combine path
+			// below (exact D3D formula table; GL fixed-function remains the
+			// reference for the shared ops and for the alpha table).
+			bool IsFixedColorOpExact(DWORD op)
+			{
+				switch (op)
+				{
+					case D3DTOP_DISABLE:
+					case D3DTOP_SELECTARG1:
+					case D3DTOP_SELECTARG2:
+					case D3DTOP_MODULATE:
+					case D3DTOP_MODULATE2X:
+					case D3DTOP_MODULATE4X:
+					case D3DTOP_ADD:
+					case D3DTOP_ADDSIGNED:
+					case D3DTOP_ADDSIGNED2X:
+					case D3DTOP_SUBTRACT:
+					case D3DTOP_BLENDDIFFUSEALPHA:
+					case D3DTOP_BLENDTEXTUREALPHA:
+					case D3DTOP_BLENDFACTORALPHA:
+					case D3DTOP_BLENDCURRENTALPHA:
+						return true;
+					default:
+						return false;
+				}
+			}
+
+			// GLSL 1.20 fragment combiner for the D3DTOP table GL_COMBINE cannot
+			// express in one unit (ADDSMOOTH, BLENDTEXTUREALPHAPM, PREMODULATE,
+			// MODULATE* alpha/colour variants, MULTIPLYADD, LERP and unknown
+			// ops). Source/modifier semantics mirror ArgSource/ColorOperand and
+			// the alpha table mirrors SetStageAlphaCombine; bitwise ops are
+			// avoided because GLSL 1.20 has none.
+			const char* kCombineFragmentShader = R"GLSL(#version 120
+uniform sampler2D uTex0;
+uniform sampler2D uTex1;
+uniform vec4 uStage0C; // x colorOp, y colorArg0, z colorArg1, w colorArg2
+uniform vec4 uStage0A; // x alphaOp, y alphaArg1, z alphaArg2, w active
+uniform vec4 uStage1C;
+uniform vec4 uStage1A;
+uniform vec4 uTexFactor;
+
+vec4 ArgSource(int arg, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
+{
+	int sel = arg - (arg / 16) * 16;
+	if (sel == 2) return texel;
+	if (sel == 0) return primary;
+	if (sel == 4) return primary;
+	if (sel == 1) return current;
+	if (sel == 5) return current;
+	if (sel == 3) return tfactor;
+	if (sel == 6) return tfactor;
+	return texel;
+}
+
+vec3 ColorOperand(int arg, vec4 s)
+{
+	int q = arg / 16;
+	int arep = q / 2;
+	int comp = q - (q / 2) * 2;
+	if (arep != 0) return vec3(s.a);
+	if (comp != 0) return vec3(1.0) - s.rgb;
+	return s.rgb;
+}
+
+float AlphaOperand(int arg, vec4 s)
+{
+	int q = arg / 16;
+	int comp = q - (q / 2) * 2;
+	if (comp != 0) return 1.0 - s.a;
+	return s.a;
+}
+
+vec3 CombineColor(int op, int arg0, int arg1, int arg2, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
+{
+	vec4 s0v = ArgSource(arg1, texel, current, primary, tfactor);
+	vec4 s1v = ArgSource(arg2, texel, current, primary, tfactor);
+	vec4 sAv = ArgSource(arg0, texel, current, primary, tfactor);
+	vec3 s0 = ColorOperand(arg1, s0v);
+	vec3 s1 = ColorOperand(arg2, s1v);
+	vec3 sA = ColorOperand(arg0, sAv);
+	float a1 = AlphaOperand(arg1, s0v);
+	if (op == 1) return ColorOperand(arg1, current);
+	if (op == 2) return s0;
+	if (op == 3) return ColorOperand(arg1, s1v);
+	if (op == 5) return s0 * s1 * 2.0;
+	if (op == 6) return s0 * s1 * 4.0;
+	if (op == 7) return s0 + s1;
+	if (op == 8) return s0 + s1 - 0.5;
+	if (op == 9) return (s0 + s1 - 0.5) * 2.0;
+	if (op == 10) return s0 - s1;
+	if (op == 11) return s0 + s1 * (1.0 - s0);
+	if (op == 12) return s0 * primary.a + s1 * (1.0 - primary.a);
+	if (op == 13) return s0 * texel.a + s1 * (1.0 - texel.a);
+	if (op == 14) return s0 * tfactor.a + s1 * (1.0 - tfactor.a);
+	if (op == 15) return s0 + s1 * (1.0 - texel.a);
+	if (op == 16) return s0 * current.a + s1 * (1.0 - current.a);
+	if (op == 17) return s0;
+	if (op == 18) return s0 + a1 * s1;
+	if (op == 19) return s0 * s1 + vec3(a1);
+	if (op == 20) return s0 + (1.0 - a1) * s1;
+	if (op == 21) return (vec3(1.0) - s0) * s1 + vec3(a1);
+	if (op == 25) return sA + s0 * s1;
+	if (op == 26) return sA * s0 + (vec3(1.0) - sA) * s1;
+	return s0 * s1;
+}
+
+float CombineAlpha(int op, int arg1, int arg2, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
+{
+	vec4 s1v = ArgSource(arg1, texel, current, primary, tfactor);
+	vec4 s2v = ArgSource(arg2, texel, current, primary, tfactor);
+	if (op == 1) return AlphaOperand(arg1, current);
+	if (op == 2) return AlphaOperand(arg1, s1v);
+	if (op == 3) return AlphaOperand(arg1, s2v);
+	float s0 = AlphaOperand(arg1, s1v);
+	float s1 = AlphaOperand(arg2, s2v);
+	if (op == 7 || op == 8) return s0 + s1;
+	if (op == 10) return s0 - s1;
+	return s0 * s1;
+}
+
+void main()
+{
+	vec4 primary = gl_Color;
+	vec4 current = primary;
+	if (uStage0A.w > 0.5)
+	{
+		vec4 texel = texture2D(uTex0, gl_TexCoord[0].xy);
+		vec4 previous = current;
+		current.rgb = clamp(CombineColor(int(uStage0C.x + 0.5), int(uStage0C.y + 0.5),
+										 int(uStage0C.z + 0.5), int(uStage0C.w + 0.5),
+										 texel, previous, primary, uTexFactor), 0.0, 1.0);
+		current.a = clamp(CombineAlpha(int(uStage0A.x + 0.5), int(uStage0A.y + 0.5),
+									   int(uStage0A.z + 0.5), texel, previous, primary, uTexFactor), 0.0, 1.0);
+	}
+	if (uStage1A.w > 0.5)
+	{
+		vec4 texel = texture2D(uTex1, gl_TexCoord[1].xy);
+		vec4 previous = current;
+		current.rgb = clamp(CombineColor(int(uStage1C.x + 0.5), int(uStage1C.y + 0.5),
+										 int(uStage1C.z + 0.5), int(uStage1C.w + 0.5),
+										 texel, previous, primary, uTexFactor), 0.0, 1.0);
+		current.a = clamp(CombineAlpha(int(uStage1A.x + 0.5), int(uStage1A.y + 0.5),
+									   int(uStage1A.z + 0.5), texel, previous, primary, uTexFactor), 0.0, 1.0);
+	}
+	gl_FragColor = current;
+}
+)GLSL";
+
 			inline GLenum ToGLBlend(DWORD d3dBlend)
 			{
 				switch (d3dBlend)
@@ -381,8 +531,9 @@ namespace eterbase
 				std::memcpy(gs_lightCache.lights, state.lights, sizeof(state.lights));
 			}
 
-			void SetStageColorCombine(DWORD op, DWORD arg1, DWORD arg2)
+			void SetStageColorCombine(DWORD op, DWORD arg0, DWORD arg1, DWORD arg2)
 			{
+				(void)arg0; // only the shader-path ops (MULTIPLYADD/LERP) read COLORARG0
 				const GLenum s0 = ToGLStageSource(arg1);
 				const GLenum s1 = ToGLStageSource(arg2);
 
@@ -416,6 +567,12 @@ namespace eterbase
 						glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_RGB, s0);
 						glTexEnvi(GL_TEXTURE_ENV, GL_SRC1_RGB, s1);
 						break;
+					case D3DTOP_ADDSIGNED2X:
+						glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_ADD_SIGNED);
+						glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_RGB, s0);
+						glTexEnvi(GL_TEXTURE_ENV, GL_SRC1_RGB, s1);
+						glTexEnvi(GL_TEXTURE_ENV, GL_RGB_SCALE, 2);
+						break;
 					case D3DTOP_SUBTRACT:
 						glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_SUBTRACT);
 						glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_RGB, s0);
@@ -427,6 +584,14 @@ namespace eterbase
 						glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_RGB, s0);
 						glTexEnvi(GL_TEXTURE_ENV, GL_SRC1_RGB, s1);
 						glTexEnvi(GL_TEXTURE_ENV, GL_RGB_SCALE, (op == D3DTOP_MODULATE2X) ? 2 : 4);
+						break;
+					case D3DTOP_BLENDDIFFUSEALPHA:
+						// D3D: arg1 * diffuse.a + arg2 * (1 - diffuse.a);
+						// PRIMARY_COLOR alpha is the diffuse (vertex/lit) alpha.
+						glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_INTERPOLATE);
+						glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_RGB, s0);
+						glTexEnvi(GL_TEXTURE_ENV, GL_SRC1_RGB, s1);
+						glTexEnvi(GL_TEXTURE_ENV, GL_SRC2_RGB, GL_PRIMARY_COLOR);
 						break;
 					case D3DTOP_BLENDTEXTUREALPHA:
 						glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_INTERPOLATE);
@@ -708,6 +873,11 @@ namespace eterbase
 			{
 				glDeleteProgram(m_dofProgram);
 				m_dofProgram = 0;
+			}
+			if (m_combineProgram)
+			{
+				glDeleteProgram(m_combineProgram);
+				m_combineProgram = 0;
 			}
 			if (m_framebuffer)
 			{
@@ -1147,6 +1317,56 @@ void main()
 			return true;
 		}
 
+		bool GLRenderBackend::EnsureCombineProgram()
+		{
+			if (m_combineProgram) return true;
+			if (m_combineProgramTried) return false;
+			m_combineProgramTried = true;
+
+			GLuint shader = glCreateShader(GL_FRAGMENT_SHADER);
+			glShaderSource(shader, 1, &kCombineFragmentShader, nullptr);
+			glCompileShader(shader);
+			GLint compiled = 0;
+			glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+			if (!compiled)
+			{
+				char log[1024] = {};
+				glGetShaderInfoLog(shader, (GLsizei)sizeof(log), nullptr, log);
+				std::fprintf(stderr, "[gl] combine shader: %s\n", log);
+				glDeleteShader(shader);
+				return false;
+			}
+
+			GLuint program = glCreateProgram();
+			glAttachShader(program, shader);
+			glLinkProgram(program);
+			glDeleteShader(shader);
+			GLint linked = 0;
+			glGetProgramiv(program, GL_LINK_STATUS, &linked);
+			if (!linked)
+			{
+				char log[1024] = {};
+				glGetProgramInfoLog(program, (GLsizei)sizeof(log), nullptr, log);
+				std::fprintf(stderr, "[gl] combine program: %s\n", log);
+				glDeleteProgram(program);
+				return false;
+			}
+
+			m_combineProgram = program;
+			m_cStage0C = glGetUniformLocation(program, "uStage0C");
+			m_cStage0A = glGetUniformLocation(program, "uStage0A");
+			m_cStage1C = glGetUniformLocation(program, "uStage1C");
+			m_cStage1A = glGetUniformLocation(program, "uStage1A");
+			m_cTexFactor = glGetUniformLocation(program, "uTexFactor");
+			m_cTex0 = glGetUniformLocation(program, "uTex0");
+			m_cTex1 = glGetUniformLocation(program, "uTex1");
+			glUseProgram(program);
+			glUniform1i(m_cTex0, 0);
+			glUniform1i(m_cTex1, 1);
+			glUseProgram(0);
+			return true;
+		}
+
 		bool GLRenderBackend::PostProcessDepthOfField(RenderHandle colorTexture, RenderHandle depthTexture,
 													  const DepthOfFieldParams& params,
 													  uint32_t width, uint32_t height)
@@ -1488,6 +1708,18 @@ void main()
 				(state.textureFactor & 0xFF) / 255.0f,
 				((state.textureFactor >> 24) & 0xFF) / 255.0f};
 
+			bool stageActive[2] = {false, false};
+			bool needsCombineShader = false;
+			for (uint32_t stage = 0; stage < kAppliedStages; ++stage)
+			{
+				const RenderState::TextureStage& ss = state.stages[stage];
+				const ResourceSlot* texture = Lookup(state.textures[stage], ResourceKind::Texture);
+				stageActive[stage] = texture && texture->glName &&
+									 !(ss.colorOp == D3DTOP_DISABLE && ss.alphaOp == D3DTOP_DISABLE);
+				if (stageActive[stage] && !IsFixedColorOpExact(ss.colorOp))
+					needsCombineShader = true;
+			}
+
 			bool needsNormalize = ShouldUseLighting(state);
 			for (uint32_t stage = 0; stage < kAppliedStages; ++stage)
 			{
@@ -1536,9 +1768,13 @@ void main()
 				// Texture factor (D3DTA_TFACTOR maps to GL_CONSTANT)
 				glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, texFactor);
 
-				// Fixed-function combine emulation (color + alpha)
-				SetStageColorCombine(ss.colorOp, ss.colorArg1, ss.colorArg2);
-				SetStageAlphaCombine(ss.alphaOp, ss.alphaArg1, ss.alphaArg2);
+				// Fixed-function combine emulation (color + alpha). In the
+				// fragment-shader path the combine is evaluated from uniforms.
+				if (!needsCombineShader)
+				{
+					SetStageColorCombine(ss.colorOp, ss.colorArg0, ss.colorArg1, ss.colorArg2);
+					SetStageAlphaCombine(ss.alphaOp, ss.alphaArg1, ss.alphaArg2);
+				}
 
 				// Apply texture sampler states
 				const bool hasMips = state.textureHasMips[stage];
@@ -1657,6 +1893,30 @@ void main()
 				}
 			}
 			glActiveTexture(GL_TEXTURE0);
+
+			if (needsCombineShader && EnsureCombineProgram())
+			{
+				const RenderState::TextureStage& ss0 = state.stages[0];
+				const RenderState::TextureStage& ss1 = state.stages[1];
+				const GLfloat stage0C[4] = {(GLfloat)ss0.colorOp, (GLfloat)ss0.colorArg0,
+											(GLfloat)ss0.colorArg1, (GLfloat)ss0.colorArg2};
+				const GLfloat stage0A[4] = {(GLfloat)ss0.alphaOp, (GLfloat)ss0.alphaArg1,
+											(GLfloat)ss0.alphaArg2, stageActive[0] ? 1.0f : 0.0f};
+				const GLfloat stage1C[4] = {(GLfloat)ss1.colorOp, (GLfloat)ss1.colorArg0,
+											(GLfloat)ss1.colorArg1, (GLfloat)ss1.colorArg2};
+				const GLfloat stage1A[4] = {(GLfloat)ss1.alphaOp, (GLfloat)ss1.alphaArg1,
+											(GLfloat)ss1.alphaArg2, stageActive[1] ? 1.0f : 0.0f};
+				glUseProgram(m_combineProgram);
+				glUniform4fv(m_cStage0C, 1, stage0C);
+				glUniform4fv(m_cStage0A, 1, stage0A);
+				glUniform4fv(m_cStage1C, 1, stage1C);
+				glUniform4fv(m_cStage1A, 1, stage1A);
+				glUniform4fv(m_cTexFactor, 1, texFactor);
+			}
+			else
+			{
+				glUseProgram(0);
+			}
 		}
 
 		void GLRenderBackend::Draw(const DrawCall& call)

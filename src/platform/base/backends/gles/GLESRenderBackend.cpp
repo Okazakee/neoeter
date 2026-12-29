@@ -394,6 +394,7 @@ in vec2 vTexCoord1;
 uniform sampler2D uTexture;
 uniform bool uUseTexture;
 uniform int uColorOp;
+uniform int uColorArg0;
 uniform int uColorArg1;
 uniform int uColorArg2;
 uniform int uAlphaOp;
@@ -403,6 +404,7 @@ uniform sampler2D uTexture1;
 uniform bool uUseTexture1;
 uniform vec4 uStage1ColorOp; // x colorOp, y colorArg1, z colorArg2, w alphaOp
 uniform vec4 uStage1AlphaOp; // x alphaArg1, y alphaArg2
+uniform int uStage1ColorArg0;
 uniform vec4 uTexFactor;
 uniform bool uAlphaTest;
 uniform int uAlphaFunc;
@@ -442,26 +444,39 @@ float AlphaOperand(int arg, vec4 s)
 	return s.a;
 }
 
-vec3 CombineColor(int op, int arg1, int arg2, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
+vec3 CombineColor(int op, int arg0, int arg1, int arg2, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
 {
 	vec4 s0v = ArgSource(arg1, texel, current, primary, tfactor);
 	vec4 s1v = ArgSource(arg2, texel, current, primary, tfactor);
+	vec4 sAv = ArgSource(arg0, texel, current, primary, tfactor);
 	vec3 s0 = ColorOperand(arg1, s0v);
 	vec3 s1 = ColorOperand(arg2, s1v);
-	if (op == 1) return current.rgb;                       // D3DTOP_DISABLE
-	if (op == 2) return s0;                                // D3DTOP_SELECTARG1
-	if (op == 3) return s1;                                // D3DTOP_SELECTARG2
-	if (op == 5) return s0 * s1 * 2.0;                     // D3DTOP_MODULATE2X
-	if (op == 6) return s0 * s1 * 4.0;                     // D3DTOP_MODULATE4X
-	if (op == 7) return s0 + s1;                           // D3DTOP_ADD
-	if (op == 8) return s0 + s1 - 0.5;                     // D3DTOP_ADDSIGNED
-	if (op == 10) return s0 - s1;                          // D3DTOP_SUBTRACT
-	// GL_INTERPOLATE computes SRC0 * SRC2 + SRC1 * (1 - SRC2), with SRC2 = the
-	// alpha of texture / previous / constant colour.
-	if (op == 13) return s0 * texel.a + s1 * (1.0 - texel.a);
-	if (op == 14) return s0 * tfactor.a + s1 * (1.0 - tfactor.a);
-	if (op == 16) return s0 * current.a + s1 * (1.0 - current.a);
-	if (op == 18 || op == 19 || op == 20 || op == 21) return current.rgb + s1;
+	vec3 sA = ColorOperand(arg0, sAv);
+	float a1 = AlphaOperand(arg1, s0v);
+	// GL reference operand mapping: DISABLE/SELECTARG2 keep the arg1 modifier
+	// on the source placed in slot 0 (GLRenderBackend::SetStageColorCombine).
+	if (op == 1) return ColorOperand(arg1, current);     // D3DTOP_DISABLE
+	if (op == 2) return s0;                              // D3DTOP_SELECTARG1
+	if (op == 3) return ColorOperand(arg1, s1v);         // D3DTOP_SELECTARG2
+	if (op == 5) return s0 * s1 * 2.0;                   // D3DTOP_MODULATE2X
+	if (op == 6) return s0 * s1 * 4.0;                   // D3DTOP_MODULATE4X
+	if (op == 7) return s0 + s1;                         // D3DTOP_ADD
+	if (op == 8) return s0 + s1 - 0.5;                   // D3DTOP_ADDSIGNED
+	if (op == 9) return (s0 + s1 - 0.5) * 2.0;           // D3DTOP_ADDSIGNED2X
+	if (op == 10) return s0 - s1;                        // D3DTOP_SUBTRACT
+	if (op == 11) return s0 + s1 * (1.0 - s0);           // D3DTOP_ADDSMOOTH
+	if (op == 12) return s0 * primary.a + s1 * (1.0 - primary.a);       // BLENDDIFFUSEALPHA
+	if (op == 13) return s0 * texel.a + s1 * (1.0 - texel.a);           // BLENDTEXTUREALPHA
+	if (op == 14) return s0 * tfactor.a + s1 * (1.0 - tfactor.a);       // BLENDFACTORALPHA
+	if (op == 15) return s0 + s1 * (1.0 - texel.a);                     // BLENDTEXTUREALPHAPM
+	if (op == 16) return s0 * current.a + s1 * (1.0 - current.a);       // BLENDCURRENTALPHA
+	if (op == 17) return s0;                                            // D3DTOP_PREMODULATE
+	if (op == 18) return s0 + a1 * s1;                                  // MODULATEALPHA_ADDCOLOR
+	if (op == 19) return s0 * s1 + vec3(a1);                            // MODULATECOLOR_ADDALPHA
+	if (op == 20) return s0 + (1.0 - a1) * s1;                          // MODULATEINVALPHA_ADDCOLOR
+	if (op == 21) return (vec3(1.0) - s0) * s1 + vec3(a1);              // MODULATEINVCOLOR_ADDALPHA
+	if (op == 25) return sA + s0 * s1;                                  // D3DTOP_MULTIPLYADD
+	if (op == 26) return sA * s0 + (vec3(1.0) - sA) * s1;               // D3DTOP_LERP
 	return s0 * s1;                                        // D3DTOP_MODULATE / default
 }
 
@@ -472,7 +487,7 @@ float CombineAlpha(int op, int arg1, int arg2, vec4 texel, vec4 current, vec4 pr
 	if (op == 1) return current.a;                         // D3DTOP_DISABLE
 	if (op == 2) return s0;                                // D3DTOP_SELECTARG1
 	if (op == 3) return s1;                                // D3DTOP_SELECTARG2
-	if (op == 7 || op == 8) return s0 + s1;                // GL: ADD and ADDSIGNED both use GL_ADD
+	if (op == 7 || op == 8) return s0 + s1;                // GL: both ADD and ADDSIGNED use GL_ADD
 	if (op == 10) return s0 - s1;                          // D3DTOP_SUBTRACT
 	return s0 * s1;                                        // D3DTOP_MODULATE / default
 }
@@ -495,7 +510,8 @@ void main()
 	if (uUseTexture)
 	{
 		vec4 texel = texture(uTexture, vTexCoord);
-		color.rgb = clamp(CombineColor(uColorOp, uColorArg1, uColorArg2, texel, vColor, vColor, uTexFactor), 0.0, 1.0);
+		color.rgb = clamp(CombineColor(uColorOp, uColorArg0, uColorArg1, uColorArg2, texel, vColor, vColor,
+									   uTexFactor), 0.0, 1.0);
 		color.a = clamp(CombineAlpha(uAlphaOp, uAlphaArg1, uAlphaArg2, texel, vColor, vColor, uTexFactor), 0.0, 1.0);
 	}
 
@@ -504,8 +520,8 @@ void main()
 	{
 		vec4 texel = texture(uTexture1, vTexCoord1);
 		vec4 previous = color;
-		color.rgb = clamp(CombineColor(int(uStage1ColorOp.x), int(uStage1ColorOp.y), int(uStage1ColorOp.z),
-									   texel, previous, vColor, uTexFactor), 0.0, 1.0);
+		color.rgb = clamp(CombineColor(int(uStage1ColorOp.x), uStage1ColorArg0, int(uStage1ColorOp.y),
+									   int(uStage1ColorOp.z), texel, previous, vColor, uTexFactor), 0.0, 1.0);
 		color.a = clamp(CombineAlpha(int(uStage1ColorOp.w), int(uStage1AlphaOp.x), int(uStage1AlphaOp.y),
 									 texel, previous, vColor, uTexFactor), 0.0, 1.0);
 	}
@@ -685,6 +701,7 @@ void main()
 			m_uTexture = glGetUniformLocation(program, "uTexture");
 			m_uUseTexture = glGetUniformLocation(program, "uUseTexture");
 			m_uColorOp = glGetUniformLocation(program, "uColorOp");
+			m_uColorArg0 = glGetUniformLocation(program, "uColorArg0");
 			m_uColorArg1 = glGetUniformLocation(program, "uColorArg1");
 			m_uColorArg2 = glGetUniformLocation(program, "uColorArg2");
 			m_uAlphaOp = glGetUniformLocation(program, "uAlphaOp");
@@ -719,6 +736,7 @@ void main()
 			m_uUseTexture1 = glGetUniformLocation(program, "uUseTexture1");
 			m_uStage1ColorOp = glGetUniformLocation(program, "uStage1ColorOp");
 			m_uStage1AlphaOp = glGetUniformLocation(program, "uStage1AlphaOp");
+			m_uStage1ColorArg0 = glGetUniformLocation(program, "uStage1ColorArg0");
 
 			glGenVertexArrays(1, &m_vao);
 			glGenBuffers(1, &m_vbo);
@@ -1389,6 +1407,7 @@ void main()
 									(sampler.minFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR);
 
 				glUniform1i(m_uColorOp, (GLint)ss.colorOp);
+				glUniform1i(m_uColorArg0, (GLint)ss.colorArg0);
 				glUniform1i(m_uColorArg1, (GLint)ss.colorArg1);
 				glUniform1i(m_uColorArg2, (GLint)ss.colorArg2);
 				glUniform1i(m_uAlphaOp, (GLint)ss.alphaOp);
@@ -1438,6 +1457,7 @@ void main()
 			const float stage1AlphaOp[4] = {(float)ss1.alphaArg1, (float)ss1.alphaArg2, 0.0f, 0.0f};
 			glUniform4fv(m_uStage1ColorOp, 1, stage1ColorOp);
 			glUniform4fv(m_uStage1AlphaOp, 1, stage1AlphaOp);
+			glUniform1i(m_uStage1ColorArg0, (GLint)ss1.colorArg0);
 			glUniform1i(m_uUseTexture1, useTexture1 ? 1 : 0);
 			if (useTexture1)
 			{

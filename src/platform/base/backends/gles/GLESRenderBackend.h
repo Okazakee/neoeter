@@ -115,6 +115,7 @@ namespace eterbase
 				int m_uTexture = -1;
 				int m_uUseTexture = -1;
 				int m_uColorOp = -1;
+				int m_uColorArg0 = -1;
 				int m_uColorArg1 = -1;
 				int m_uColorArg2 = -1;
 				int m_uAlphaOp = -1;
@@ -151,6 +152,7 @@ namespace eterbase
 				int m_uUseTexture1 = -1;
 				int m_uStage1ColorOp = -1;
 				int m_uStage1AlphaOp = -1;
+				int m_uStage1ColorArg0 = -1;
 
 				// Depth-of-field post-process program (mirrors GLRenderBackend's DOF pass).
 				uint32_t m_dofProgram = 0;

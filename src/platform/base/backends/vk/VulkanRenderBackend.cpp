@@ -269,7 +269,7 @@ namespace eterbase
 					float flags[4];     // x hasColor, y hasTexCoord, z useTexture, w alphaTest
 					float alpha[4];     // x alphaFunc, y alphaRef
 					float colorOp[4];   // x colorOp, y colorArg1, z colorArg2, w alphaOp
-					float alphaOp[4];   // x alphaArg1, y alphaArg2
+					float alphaOp[4];   // x alphaArg1, y alphaArg2, z colorArg0, w unused
 					// Fixed-function lighting, mirroring the GL backend's GL_LIGHT/glMaterial
 					// state; light positions and directions are converted to eye space on CPU.
 					float lightFlags[4];    // x lighting enabled, y specular enabled
@@ -295,7 +295,7 @@ namespace eterbase
 					float stage0Params[4];  // x tci mode, y projected, z transform active, w vertex texcoords
 					float stage1Params[4];  // x tci mode, y projected, z transform active, w stage 1 bound
 					float stage1ColorOp[4]; // x colorOp, y colorArg1, z colorArg2, w alphaOp
-				float stage1AlphaOp[4]; // x alphaArg1, y alphaArg2, z vertex texcoords present
+					float stage1AlphaOp[4]; // x alphaArg1, y alphaArg2, z vertex texcoords present, w stage1 colorArg0
 			};
 			static_assert(sizeof(FrameData) == 1568, "FrameData must match the std140 block");
 			inline float ClampColorL(float v)
@@ -2500,6 +2500,8 @@ namespace eterbase
 			frame.colorOp[3] = (float)ss.alphaOp;
 			frame.alphaOp[0] = (float)ss.alphaArg1;
 			frame.alphaOp[1] = (float)ss.alphaArg2;
+			frame.alphaOp[2] = (float)ss.colorArg0;
+			frame.alphaOp[3] = 0.0f;
 
 			// Texture stage 1 (the GL backend applies the first two stages).
 			const RenderState::TextureStage& ss1 = state.stages[1];
@@ -2532,7 +2534,7 @@ namespace eterbase
 			frame.stage1AlphaOp[0] = (float)ss1.alphaArg1;
 			frame.stage1AlphaOp[1] = (float)ss1.alphaArg2;
 			frame.stage1AlphaOp[2] = hasTexCoord1 ? 1.0f : 0.0f;
-			frame.stage1AlphaOp[3] = 0.0f;
+			frame.stage1AlphaOp[3] = (float)ss1.colorArg0;
 
 			// Fixed-function lighting, mirroring GLRenderBackend::ApplyFixedFunctionLighting:
 			// enabled only when lighting is on and the draw carries normals; colours are

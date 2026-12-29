@@ -1000,7 +1000,102 @@ namespace
 
 
 
+	// G1.2: full D3DTOP colour table (ops 1..21, 25, 26) with fixed
+	// texel/diffuse/textureFactor values, one quad per op; probes assert the
+	// D3D formula at each quad centre.
+	void SceneTexOpMatrix(Renderer& renderer)
+	{
+		Ortho(renderer);
+		LPDIRECT3DTEXTURE9 texture = CreateTexture(renderer.Device(), 4, 4,
+			std::vector<uint32_t>(16, D3DCOLOR_ARGB(153, 204, 102, 51)));
+		TEST_ASSERT(texture != nullptr);
 
+		STATEMANAGER.SetTexture(0, texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetRenderState(D3DRS_TEXTUREFACTOR, D3DCOLOR_ARGB(255, 51, 102, 204));
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG0, D3DTA_TFACTOR);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+
+		const uint32_t ops[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+								20, 21, 25, 26};
+		for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); ++i)
+		{
+			const int col = (int)i % 6;
+			const int row = (int)i / 6;
+			const float x0 = 2.0f + col * 26.0f;
+			const float y0 = 3.0f + row * 29.0f;
+			STATEMANAGER.SetTextureStageState(0, D3DTSS_COLOROP, ops[i]);
+			renderer.Draw(D3DPT_TRIANGLELIST, 2,
+				Quad(x0, y0, x0 + 22.0f, y0 + 25.0f, -0.5f,
+					 D3DCOLOR_ARGB(128, 77, 153, 230), 0.0f, 0.0f, 1.0f, 1.0f));
+		}
+
+		STATEMANAGER.SetTexture(0, nullptr);
+		texture->Release();
+	}
+
+	bool VerifyTexOpMatrix(const render::Image& image)
+	{
+		bool ok = true;
+		const uint32_t ops[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+								20, 21, 25, 26};
+		const float s0[3] = {204.0f / 255.0f, 102.0f / 255.0f, 51.0f / 255.0f};
+		const float s1[3] = {77.0f / 255.0f, 153.0f / 255.0f, 230.0f / 255.0f};
+		const float tf[3] = {51.0f / 255.0f, 102.0f / 255.0f, 204.0f / 255.0f};
+		const float texA = 153.0f / 255.0f;
+		const float difA = 128.0f / 255.0f;
+		const float tfA = 1.0f;
+		for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); ++i)
+		{
+			float out[3] = {0.0f, 0.0f, 0.0f};
+			for (int c = 0; c < 3; ++c)
+			{
+				const float a = s0[c], b = s1[c], t = tf[c];
+				float v = 0.0f;
+				switch (ops[i])
+				{
+					case 1: v = b; break;                     // DISABLE: primary (stage 0)
+					case 2: v = a; break;
+					case 3: v = b; break;
+					case 4: v = a * b; break;
+					case 5: v = a * b * 2.0f; break;
+					case 6: v = a * b * 4.0f; break;
+					case 7: v = a + b; break;
+					case 8: v = a + b - 0.5f; break;
+					case 9: v = (a + b - 0.5f) * 2.0f; break;
+					case 10: v = a - b; break;
+					case 11: v = a + b * (1.0f - a); break;
+					case 12: v = a * difA + b * (1.0f - difA); break;
+					case 13: v = a * texA + b * (1.0f - texA); break;
+					case 14: v = a * tfA + b * (1.0f - tfA); break;
+					case 15: v = a + b * (1.0f - texA); break;
+					case 16: v = a * difA + b * (1.0f - difA); break;
+					case 17: v = a; break;
+					case 18: v = a + texA * b; break;
+					case 19: v = a * b + texA; break;
+					case 20: v = a + (1.0f - texA) * b; break;
+					case 21: v = (1.0f - a) * b + texA; break;
+					case 25: v = t + a * b; break;
+					case 26: v = t * a + (1.0f - t) * b; break;
+					default: v = a * b; break;
+				}
+				out[c] = std::min(std::max(v, 0.0f), 1.0f);
+			}
+			const int col = (int)i % 6;
+			const int row = (int)i / 6;
+			const int x = 2 + col * 26 + 11;
+			const int y = 3 + row * 29 + 12;
+			char label[64];
+			std::snprintf(label, sizeof(label), "texop_matrix/op%u", ops[i]);
+			ok &= ProbePixel(image, label, x, y, out[0], out[1], out[2], texA, 3);
+		}
+		return ok;
+	}
 
 	struct Scene
 	{
@@ -1036,6 +1131,7 @@ namespace
 		{"incremental_state", SceneIncrementalState},
 		{"incremental_overdraw", SceneIncrementalOverdraw},
 		{"specular_addcolor", SceneSpecularAddColor, VerifySpecularAddColor},
+		{"texop_matrix", SceneTexOpMatrix, VerifyTexOpMatrix},
 	};
 
 	// ---------------------------------------------------------------------------

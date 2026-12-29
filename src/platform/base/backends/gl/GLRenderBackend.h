@@ -75,6 +75,7 @@ namespace eterbase
 				void EnsureFramebuffer();
 				void EnsureCaps() const;
 				bool EnsureDepthOfFieldProgram();
+				bool EnsureCombineProgram();
 
 				std::vector<ResourceSlot> m_resources;
 				uint32_t m_framebuffer = 0;
@@ -90,6 +91,18 @@ namespace eterbase
 				int m_dofFocusDistance = -1;
 				int m_dofFocusRange = -1;
 				int m_dofBlurRadius = -1;
+
+				// Fragment-shader combine path for D3DTOP operations GL_COMBINE
+				// cannot express exactly (the D3D formula table in the shader).
+				uint32_t m_combineProgram = 0;
+				bool m_combineProgramTried = false;
+				int m_cStage0C = -1;
+				int m_cStage0A = -1;
+				int m_cStage1C = -1;
+				int m_cStage1A = -1;
+				int m_cTexFactor = -1;
+				int m_cTex0 = -1;
+				int m_cTex1 = -1;
 		};
 
 	} // namespace gl
