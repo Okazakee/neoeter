@@ -77,6 +77,7 @@ namespace eterbase
 				void EnsureCaps() const;
 				bool EnsureDepthOfFieldProgram();
 				bool EnsureCombineProgram();
+				void EnsureSamplerObjects();
 
 				std::vector<ResourceSlot> m_resources;
 				uint32_t m_framebuffer = 0;
@@ -84,6 +85,10 @@ namespace eterbase
 				bool m_defaultCaptured = false;
 				mutable bool m_capsLoaded = false;
 				mutable RenderCaps m_caps{};
+				bool m_samplerInit = false;
+				bool m_samplerObjects = false;
+				uint32_t m_sampler[2] = {0, 0};
+				bool m_mirrorClampSupported = false;
 				uint32_t m_dofProgram = 0;
 				bool m_dofProgramTried = false;
 				int m_dofSceneTexture = -1;

@@ -83,6 +83,7 @@ namespace eterbase
 				void EnsureFramebuffer();
 				void EnsureDefaultFramebuffer();
 				void EnsureCaps() const;
+				void EnsureSamplers();
 				bool EnsureProgram();
 				bool EnsureDepthOfFieldProgram();
 				void BindTextureStage(uint32_t stage, const RenderState& state);

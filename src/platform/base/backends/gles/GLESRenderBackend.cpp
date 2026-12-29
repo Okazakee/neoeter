@@ -617,6 +617,21 @@ void main()
 				glDeleteFramebuffers(1, &fbo);
 				m_framebuffer = 0;
 			}
+			if (m_sampler0 || m_sampler1)
+			{
+				GLuint samplers[2] = {m_sampler0, m_sampler1};
+				glDeleteSamplers(2, samplers);
+				m_sampler0 = m_sampler1 = 0;
+			}
+		}
+
+		void GLESRenderBackend::EnsureSamplers()
+		{
+			if (m_sampler0 && m_sampler1) return;
+			GLuint samplers[2] = {0, 0};
+			glGenSamplers(2, samplers);
+			if (samplers[0]) m_sampler0 = samplers[0];
+			if (samplers[1]) m_sampler1 = samplers[1];
 		}
 
 		RenderCaps GLESRenderBackend::Caps() const
@@ -1190,6 +1205,11 @@ void main()
 			glViewport(0, 0, (GLsizei)width, (GLsizei)height);
 
 			glUseProgram(m_dofProgram);
+			// DOF configures filtering through texture-object parameters; a
+			// sampler object left bound from a previous stage draw would override
+			// them.
+			glBindSampler(0, 0);
+			glBindSampler(1, 0);
 
 			glActiveTexture(GL_TEXTURE0);
 			glBindTexture(GL_TEXTURE_2D, color->glName);
@@ -1288,8 +1308,70 @@ void main()
 		{
 			EnsureDefaultFramebuffer();
 			EnsureCaps();
+			EnsureSamplers();
 			if (!EnsureProgram()) return;
 			glUseProgram(m_program);
+
+			// Sampler objects (ES 3.0 core) keep per-stage wrap/filter state even
+			// when the same texture is bound to both units. Border clamp and
+			// mirror-clamp modes are applied on the sampler when the extension is
+			// present (texture-object parameters otherwise).
+			auto applySampler = [&](uint32_t unit, const RenderState::SamplerStage& s, bool hasMips) {
+				const bool borderU = s.addressU == D3DTADDRESS_BORDER;
+				const bool borderV = s.addressV == D3DTADDRESS_BORDER;
+				if ((borderU || borderV) && !m_borderClampSupported && !m_borderClampWarned)
+				{
+					m_borderClampWarned = true;
+					std::fprintf(stderr,
+								 "[GLES] texture border clamp unsupported; D3DTADDRESS_BORDER falls back to clamp\n");
+				}
+				GLint wrapS = GL_REPEAT;
+				if (s.addressU == D3DTADDRESS_CLAMP) wrapS = GL_CLAMP_TO_EDGE;
+				else if (borderU) wrapS = m_borderClampSupported ? 0x812D : GL_CLAMP_TO_EDGE;
+				GLint wrapT = GL_REPEAT;
+				if (s.addressV == D3DTADDRESS_CLAMP) wrapT = GL_CLAMP_TO_EDGE;
+				else if (borderV) wrapT = m_borderClampSupported ? 0x812D : GL_CLAMP_TO_EDGE;
+				const GLint mag = (s.magFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
+				GLint min;
+				if (hasMips)
+					min = (s.minFilter == D3DTEXF_POINT) ? GL_NEAREST_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR;
+				else
+					min = (s.minFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
+				GLuint smp = (unit == 0) ? m_sampler0 : m_sampler1;
+				if (smp)
+				{
+					glBindSampler(unit, smp);
+					glSamplerParameteri(smp, GL_TEXTURE_WRAP_S, wrapS);
+					glSamplerParameteri(smp, GL_TEXTURE_WRAP_T, wrapT);
+					glSamplerParameteri(smp, GL_TEXTURE_MAG_FILTER, mag);
+					glSamplerParameteri(smp, GL_TEXTURE_MIN_FILTER, min);
+					if ((borderU || borderV) && m_borderClampSupported)
+					{
+						const DWORD c = s.borderColor;
+						const GLfloat border[4] = {
+							((c >> 16) & 0xFF) / 255.0f,
+							((c >> 8) & 0xFF) / 255.0f,
+							(c & 0xFF) / 255.0f,
+							((c >> 24) & 0xFF) / 255.0f};
+						glSamplerParameterfv(smp, 0x1004 /* GL_TEXTURE_BORDER_COLOR_EXT */, border);
+					}
+					return;
+				}
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapS);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
+				if ((borderU || borderV) && m_borderClampSupported)
+				{
+					const DWORD c = s.borderColor;
+					const GLfloat border[4] = {
+						((c >> 16) & 0xFF) / 255.0f,
+						((c >> 8) & 0xFF) / 255.0f,
+						(c & 0xFF) / 255.0f,
+						((c >> 24) & 0xFF) / 255.0f};
+					glTexParameterfv(GL_TEXTURE_2D, 0x1004 /* GL_TEXTURE_BORDER_COLOR_EXT */, border);
+				}
+			};
 
 			const bool flipY = state.inRenderTarget;
 			const DWORD posType = state.fvf & D3DFVF_POSITION_MASK;
@@ -1416,44 +1498,7 @@ void main()
 				glActiveTexture(GL_TEXTURE0);
 				glBindTexture(GL_TEXTURE_2D, texture->glName);
 				glUniform1i(m_uTexture, 0);
-
-				// Sampler state. GLES 3.0 has no border colour in core; the
-				// EXT_texture_border_clamp / OES_texture_border_clamp extension
-				// supplies CLAMP_TO_BORDER_EXT and TEXTURE_BORDER_COLOR_EXT.
-				const bool borderU = sampler.addressU == D3DTADDRESS_BORDER;
-				const bool borderV = sampler.addressV == D3DTADDRESS_BORDER;
-				if ((borderU || borderV) && !m_borderClampSupported && !m_borderClampWarned)
-				{
-					m_borderClampWarned = true;
-					std::fprintf(stderr,
-								 "[GLES] texture border clamp unsupported; D3DTADDRESS_BORDER falls back to clamp\n");
-				}
-				GLint wrapS = GL_REPEAT;
-				if (sampler.addressU == D3DTADDRESS_CLAMP) wrapS = GL_CLAMP_TO_EDGE;
-				else if (borderU) wrapS = m_borderClampSupported ? 0x812D : GL_CLAMP_TO_EDGE;
-				GLint wrapT = GL_REPEAT;
-				if (sampler.addressV == D3DTADDRESS_CLAMP) wrapT = GL_CLAMP_TO_EDGE;
-				else if (borderV) wrapT = m_borderClampSupported ? 0x812D : GL_CLAMP_TO_EDGE;
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapS);
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
-				if ((borderU || borderV) && m_borderClampSupported)
-				{
-					const DWORD c = sampler.borderColor;
-					const GLfloat border[4] = {
-						((c >> 16) & 0xFF) / 255.0f,
-						((c >> 8) & 0xFF) / 255.0f,
-						(c & 0xFF) / 255.0f,
-						((c >> 24) & 0xFF) / 255.0f};
-					glTexParameterfv(GL_TEXTURE_2D, 0x1004 /* GL_TEXTURE_BORDER_COLOR_EXT */, border);
-				}
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
-								(sampler.magFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR);
-				if (state.textureHasMips[0])
-					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-									(sampler.minFilter == D3DTEXF_POINT) ? GL_NEAREST_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR);
-				else
-					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-									(sampler.minFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR);
+				applySampler(0, sampler, state.textureHasMips[0]);
 
 				glUniform1i(m_uColorOp, (GLint)ss.colorOp);
 				glUniform1i(m_uColorArg0, (GLint)ss.colorArg0);
@@ -1513,41 +1558,7 @@ void main()
 				glActiveTexture(GL_TEXTURE1);
 				glBindTexture(GL_TEXTURE_2D, texture1->glName);
 				glUniform1i(m_uTexture1, 1);
-				const bool borderU1 = sampler1.addressU == D3DTADDRESS_BORDER;
-				const bool borderV1 = sampler1.addressV == D3DTADDRESS_BORDER;
-				if ((borderU1 || borderV1) && !m_borderClampSupported && !m_borderClampWarned)
-				{
-					m_borderClampWarned = true;
-					std::fprintf(stderr,
-								 "[GLES] texture border clamp unsupported; D3DTADDRESS_BORDER falls back to clamp\n");
-				}
-				GLint wrapS = GL_REPEAT;
-				if (sampler1.addressU == D3DTADDRESS_CLAMP) wrapS = GL_CLAMP_TO_EDGE;
-				else if (borderU1) wrapS = m_borderClampSupported ? 0x812D : GL_CLAMP_TO_EDGE;
-				GLint wrapT = GL_REPEAT;
-				if (sampler1.addressV == D3DTADDRESS_CLAMP) wrapT = GL_CLAMP_TO_EDGE;
-				else if (borderV1) wrapT = m_borderClampSupported ? 0x812D : GL_CLAMP_TO_EDGE;
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapS);
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
-				if ((borderU1 || borderV1) && m_borderClampSupported)
-				{
-					const DWORD c = sampler1.borderColor;
-					const GLfloat border[4] = {
-						((c >> 16) & 0xFF) / 255.0f,
-						((c >> 8) & 0xFF) / 255.0f,
-						(c & 0xFF) / 255.0f,
-						((c >> 24) & 0xFF) / 255.0f};
-					glTexParameterfv(GL_TEXTURE_2D, 0x1004 /* GL_TEXTURE_BORDER_COLOR_EXT */, border);
-				}
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
-								(sampler1.magFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR);
-				if (state.textureHasMips[1])
-					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-									(sampler1.minFilter == D3DTEXF_POINT) ? GL_NEAREST_MIPMAP_NEAREST
-																		  : GL_LINEAR_MIPMAP_LINEAR);
-				else
-					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-									(sampler1.minFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR);
+				applySampler(1, sampler1, state.textureHasMips[1]);
 				glActiveTexture(GL_TEXTURE0);
 			}
 

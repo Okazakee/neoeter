@@ -892,6 +892,26 @@ void main()
 				glDeleteFramebuffers(1, &fbo);
 				m_framebuffer = 0;
 			}
+#if !defined(_WIN32)
+			if (m_samplerObjects && (m_sampler[0] || m_sampler[1]))
+				glDeleteSamplers(2, m_sampler);
+#endif
+		}
+
+		void GLRenderBackend::EnsureSamplerObjects()
+		{
+			if (m_samplerInit) return;
+			m_samplerInit = true;
+#if !defined(_WIN32)
+			const GLubyte* extensions = glGetString(GL_EXTENSIONS);
+			const char* ext = extensions ? reinterpret_cast<const char*>(extensions) : "";
+			if (std::strstr(ext, "GL_ARB_sampler_objects") || std::strstr(ext, "GL_VERSION_3_3"))
+			{
+				glGenSamplers(2, m_sampler);
+				if (m_sampler[0] && m_sampler[1])
+					m_samplerObjects = true;
+			}
+#endif
 		}
 
 		RenderCaps GLRenderBackend::Caps() const
@@ -1442,6 +1462,16 @@ void main()
 			glViewport(0, 0, (GLsizei)width, (GLsizei)height);
 
 			glUseProgram(m_dofProgram);
+#if !defined(_WIN32)
+			// The DOF program configures filtering through texture-object
+			// parameters; a sampler object left bound from a previous stage draw
+			// would override them.
+			if (m_samplerObjects)
+			{
+				glBindSampler(0, 0);
+				glBindSampler(1, 0);
+			}
+#endif
 
 			glActiveTexture(GL_TEXTURE0);
 			glBindTexture(GL_TEXTURE_2D, color->glName);
@@ -1566,6 +1596,7 @@ void main()
 		void GLRenderBackend::ApplyState(const RenderState& state)
 		{
 			EnsureDefaultFramebuffer();
+			EnsureSamplerObjects();
 			// 1. Matrix Setup
 			// When rendering into an FBO we flip the clip-space Y axis. Direct3D render
 			// targets store row 0 at the top, while OpenGL stores the bottom row first;
@@ -1785,6 +1816,9 @@ void main()
 				{
 					glBindTexture(GL_TEXTURE_2D, 0);
 					glDisable(GL_TEXTURE_2D);
+				#if !defined(_WIN32)
+					if (m_samplerObjects) glBindSampler(stage, 0);
+				#endif
 					glDisable(GL_TEXTURE_GEN_S);
 					glDisable(GL_TEXTURE_GEN_T);
 					glMatrixMode(GL_TEXTURE);
@@ -1807,56 +1841,52 @@ void main()
 					SetStageAlphaCombine(ss.alphaOp, ss.alphaArg1, ss.alphaArg2);
 				}
 
-				// Apply texture sampler states
+				// Apply texture sampler states. Sampler objects (ARB_sampler_objects)
+				// let each stage keep its own wrap/filter state even when the same
+				// texture is bound to both units; the texture-object path remains the
+				// fallback when the extension is absent.
 				const bool hasMips = state.textureHasMips[stage];
-				if (sampler.addressU == D3DTADDRESS_CLAMP)
-				{
-					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-				}
-				else if (sampler.addressU == D3DTADDRESS_BORDER)
-				{
-					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
-				}
-				else
-				{
-					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-				}
-				if (sampler.addressV == D3DTADDRESS_CLAMP)
-				{
-					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-				}
-				else if (sampler.addressV == D3DTADDRESS_BORDER)
-				{
-					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
-				}
-				else
-				{
-					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-				}
-				if (sampler.addressU == D3DTADDRESS_BORDER ||
-					sampler.addressV == D3DTADDRESS_BORDER)
-				{
-					const DWORD c = sampler.borderColor;
-					const GLfloat border[4] = {
-						((c >> 16) & 0xFF) / 255.0f,
-						((c >> 8) & 0xFF) / 255.0f,
-						(c & 0xFF) / 255.0f,
-						((c >> 24) & 0xFF) / 255.0f};
-					glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
-				}
-
-				GLint mag = (sampler.magFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
-
+				GLint wrapS = GL_REPEAT;
+				if (sampler.addressU == D3DTADDRESS_CLAMP) wrapS = GL_CLAMP_TO_EDGE;
+				else if (sampler.addressU == D3DTADDRESS_BORDER) wrapS = GL_CLAMP_TO_BORDER;
+				GLint wrapT = GL_REPEAT;
+				if (sampler.addressV == D3DTADDRESS_CLAMP) wrapT = GL_CLAMP_TO_EDGE;
+				else if (sampler.addressV == D3DTADDRESS_BORDER) wrapT = GL_CLAMP_TO_BORDER;
+				const GLint mag = (sampler.magFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
+				GLint min;
 				if (hasMips)
+					min = (sampler.minFilter == D3DTEXF_POINT) ? GL_NEAREST_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR;
+				else
+					min = (sampler.minFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
+				const bool border = sampler.addressU == D3DTADDRESS_BORDER ||
+									sampler.addressV == D3DTADDRESS_BORDER;
+				const DWORD c = sampler.borderColor;
+				const GLfloat borderColor[4] = {
+					((c >> 16) & 0xFF) / 255.0f,
+					((c >> 8) & 0xFF) / 255.0f,
+					(c & 0xFF) / 255.0f,
+					((c >> 24) & 0xFF) / 255.0f};
+				if (m_samplerObjects)
 				{
-					GLint min = (sampler.minFilter == D3DTEXF_POINT) ? GL_NEAREST_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR;
-					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
+#if !defined(_WIN32)
+					const GLuint smp = m_sampler[stage];
+					glBindSampler(stage, smp);
+					glSamplerParameteri(smp, GL_TEXTURE_WRAP_S, wrapS);
+					glSamplerParameteri(smp, GL_TEXTURE_WRAP_T, wrapT);
+					glSamplerParameteri(smp, GL_TEXTURE_MAG_FILTER, mag);
+					glSamplerParameteri(smp, GL_TEXTURE_MIN_FILTER, min);
+					if (border)
+						glSamplerParameterfv(smp, GL_TEXTURE_BORDER_COLOR, borderColor);
+#endif
 				}
 				else
 				{
-					GLint min = (sampler.minFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapS);
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
 					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
+					if (border)
+						glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, borderColor);
 				}
 
 				// Texture coordinate generation / texture matrix.

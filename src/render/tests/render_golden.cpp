@@ -819,6 +819,305 @@ namespace
 		UnbindTexture(texture);
 	}
 
+	// G3.3: mipmap chain sampling (distinct solid mips, forced minification),
+	// lower-mip overwrite (same-size update), chain recreation after a draw,
+	// sampler cache key collisions/order, per-stage samplers on one texture,
+	// and a no-mips texture with LINEAR min filter + MIPFILTER NONE.
+	LPDIRECT3DTEXTURE9 MakeSolidMipTexture(LPDIRECT3DDEVICE9 device, int size, int levels,
+										  const std::vector<uint32_t>& colors)
+	{
+		LPDIRECT3DTEXTURE9 texture = nullptr;
+		if (FAILED(D3DXCreateTexture(device, size, size, levels, 0, D3DFMT_A8R8G8B8,
+									 D3DPOOL_MANAGED, &texture)))
+			return nullptr;
+		for (int level = 0; level < levels; ++level)
+		{
+			const int dim = std::max(1, size >> level);
+			D3DLOCKED_RECT locked = {};
+			if (FAILED(texture->LockRect(level, &locked, nullptr, 0)))
+			{
+				texture->Release();
+				return nullptr;
+			}
+			for (int y = 0; y < dim; ++y)
+			{
+				uint32_t* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(locked.pBits) +
+															 (size_t)y * locked.Pitch);
+				for (int x = 0; x < dim; ++x)
+					row[x] = colors[(size_t)level % colors.size()];
+			}
+			texture->UnlockRect(level);
+		}
+		return texture;
+	}
+
+	void SceneTextureMipChain(Renderer& renderer)
+	{
+		Ortho(renderer);
+		const std::vector<uint32_t> colors = {
+			D3DCOLOR_ARGB(255, 255, 0, 0),   // level 0 red
+			D3DCOLOR_ARGB(255, 0, 255, 0),   // level 1 green
+			D3DCOLOR_ARGB(255, 0, 0, 255),   // level 2 blue
+			D3DCOLOR_ARGB(255, 255, 255, 0), // level 3 yellow
+			D3DCOLOR_ARGB(255, 0, 255, 255), // level 4 cyan
+			D3DCOLOR_ARGB(255, 255, 0, 255)}; // level 5 magenta
+		LPDIRECT3DTEXTURE9 texture = MakeSolidMipTexture(renderer.Device(), 32, 6, colors);
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+		// 16x16 quad: 2x minification -> LOD 1 (green)
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(100.0f, 20.0f, 116.0f, 36.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		// 8x8 quad: 4x minification -> LOD 2 (blue)
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(20.0f, 20.0f, 28.0f, 28.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		// 4x4 quad: 8x minification -> LOD 3 (yellow)
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(60.0f, 20.0f, 64.0f, 24.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		// 2x2 quad: 16x minification -> LOD 4 (cyan)
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(130.0f, 20.0f, 132.0f, 22.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		UnbindTexture(texture);
+	}
+
+	bool VerifyTextureMipChain(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "mipchain/lod1_green", 108, 28, 0, 255, 0, 255, 2);
+		ok &= ProbePixelBytes(image, "mipchain/lod2_blue", 24, 24, 0, 0, 255, 255, 2);
+		ok &= ProbePixelBytes(image, "mipchain/lod3_yellow", 62, 22, 255, 255, 0, 255, 2);
+		ok &= ProbePixelBytes(image, "mipchain/lod4_cyan", 131, 21, 0, 255, 255, 255, 2);
+		return ok;
+	}
+
+	void SceneTextureMipUpdate(Renderer& renderer)
+	{
+		Ortho(renderer);
+		const std::vector<uint32_t> colors = {
+			D3DCOLOR_ARGB(255, 255, 0, 0), D3DCOLOR_ARGB(255, 0, 255, 0),
+			D3DCOLOR_ARGB(255, 0, 0, 255), D3DCOLOR_ARGB(255, 255, 255, 0),
+			D3DCOLOR_ARGB(255, 0, 255, 255)};
+		LPDIRECT3DTEXTURE9 texture = MakeSolidMipTexture(renderer.Device(), 16, 5, colors);
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+		// 4x4 quad: 16/4 = 4x minification -> LOD 2 (blue)
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(20.0f, 20.0f, 24.0f, 24.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		// Overwrite mip level 2 with magenta and re-unlock the same chain size.
+		D3DLOCKED_RECT locked = {};
+		TEST_ASSERT(SUCCEEDED(texture->LockRect(2, &locked, nullptr, 0)));
+		for (int y = 0; y < 4; ++y)
+		{
+			uint32_t* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(locked.pBits) +
+														 (size_t)y * locked.Pitch);
+			for (int x = 0; x < 4; ++x)
+				row[x] = D3DCOLOR_ARGB(255, 255, 0, 255);
+		}
+		texture->UnlockRect(2);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(60.0f, 20.0f, 64.0f, 24.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		UnbindTexture(texture);
+	}
+
+	bool VerifyTextureMipUpdate(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "mipupdate/first_blue", 22, 22, 0, 0, 255, 255, 2);
+		ok &= ProbePixelBytes(image, "mipupdate/updated_magenta", 62, 22, 255, 0, 255, 255, 2);
+		return ok;
+	}
+
+	void SceneTextureRefinalize(Renderer& renderer)
+	{
+		Ortho(renderer);
+		std::vector<uint32_t> red(8 * 8, D3DCOLOR_ARGB(255, 255, 0, 0));
+		LPDIRECT3DTEXTURE9 texture = CreateTexture(renderer.Device(), 8, 8, red);
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+		// No mip chain yet: magnified 16x16 quad samples level 0 (red).
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(20.0f, 20.0f, 36.0f, 36.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		// Add mip level 1 (green): the backend must recreate the image/view and
+		// invalidate any cached descriptor set from the first draw.
+		D3DLOCKED_RECT locked = {};
+		TEST_ASSERT(SUCCEEDED(texture->LockRect(1, &locked, nullptr, 0)));
+		for (int y = 0; y < 4; ++y)
+		{
+			uint32_t* row = reinterpret_cast<uint32_t*>(static_cast<uint32_t*>(locked.pBits) +
+														 (size_t)y * (locked.Pitch / 4));
+			for (int x = 0; x < 4; ++x)
+				row[x] = D3DCOLOR_ARGB(255, 0, 255, 0);
+		}
+		texture->UnlockRect(1);
+		// 4x4 quad: 8/4 = 2x minification -> LOD 1 (green)
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(60.0f, 20.0f, 64.0f, 24.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		// 2x2 quad: 8/2 = 4x minification, clamped to max level 1 (green)
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(80.0f, 20.0f, 82.0f, 22.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		UnbindTexture(texture);
+	}
+
+	bool VerifyTextureRefinalize(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "refinalize/no_mips_red", 28, 28, 255, 0, 0, 255, 2);
+		ok &= ProbePixelBytes(image, "refinalize/new_chain_green", 62, 22, 0, 255, 0, 255, 2);
+		ok &= ProbePixelBytes(image, "refinalize/clamped_mip_green", 81, 21, 0, 255, 0, 255, 2);
+		return ok;
+	}
+
+	LPDIRECT3DTEXTURE9 MakeChecker4(LPDIRECT3DDEVICE9 device)
+	{
+		std::vector<uint32_t> pixels(4 * 4);
+		for (int y = 0; y < 4; ++y)
+			for (int x = 0; x < 4; ++x)
+				pixels[(size_t)y * 4 + x] = (((x / 2) + (y / 2)) & 1)
+					? D3DCOLOR_ARGB(255, 20, 20, 20) : D3DCOLOR_ARGB(255, 240, 240, 240);
+		return CreateTexture(device, 4, 4, pixels);
+	}
+
+	void DrawSamplerStateQuad(Renderer& renderer, LPDIRECT3DTEXTURE9 texture, float left, float top,
+							  uint32_t filter)
+	{
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, filter);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, filter);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(left, 10.0f, left + 40.0f, 50.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+	}
+
+	// G3.3 sampler cache key: POINT vs ANISOTROPIC filters collided in the old
+	// 1-bit filter mask; drawing the two quads in either creation order must
+	// keep their own sampler state.
+	void SceneTextureSamplerCache(Renderer& renderer)
+	{
+		Ortho(renderer);
+		LPDIRECT3DTEXTURE9 texture = MakeChecker4(renderer.Device());
+		TEST_ASSERT(texture != nullptr);
+		DrawSamplerStateQuad(renderer, texture, 10.0f, 10.0f, D3DTEXF_POINT);
+		DrawSamplerStateQuad(renderer, texture, 90.0f, 10.0f, D3DTEXF_ANISOTROPIC);
+		UnbindTexture(texture);
+	}
+
+	void SceneTextureSamplerOrder(Renderer& renderer)
+	{
+		Ortho(renderer);
+		LPDIRECT3DTEXTURE9 texture = MakeChecker4(renderer.Device());
+		TEST_ASSERT(texture != nullptr);
+		DrawSamplerStateQuad(renderer, texture, 90.0f, 10.0f, D3DTEXF_ANISOTROPIC);
+		DrawSamplerStateQuad(renderer, texture, 10.0f, 10.0f, D3DTEXF_POINT);
+		UnbindTexture(texture);
+	}
+
+	bool VerifyTextureSamplerCache(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "sampler_cache/point_white", 30, 30, 20, 20, 20, 255, 2);
+		ok &= ProbePixelBytes(image, "sampler_cache/linear_grey", 110, 30, 130, 130, 130, 255, 4);
+		ok &= ProbePixelBytes(image, "sampler_order/point_white", 30, 30, 20, 20, 20, 255, 2);
+		ok &= ProbePixelBytes(image, "sampler_order/linear_grey", 110, 30, 130, 130, 130, 255, 4);
+		return ok;
+	}
+
+	// G3.3: one texture bound to both stages with different sampler state
+	// (stage 0 CLAMP/POINT, stage 1 WRAP/LINEAR). The GL/GLES texture-object
+	// sampler state made the last stage overwrite the first; sampler objects
+	// give each stage its own state like VK's descriptor samplers.
+	void SceneTextureStageSamplers(Renderer& renderer)
+	{
+		Ortho(renderer);
+		std::vector<uint32_t> pixels(4 * 4);
+		const uint32_t cols[4] = {
+			D3DCOLOR_ARGB(255, 120, 20, 20), D3DCOLOR_ARGB(255, 20, 120, 20),
+			D3DCOLOR_ARGB(255, 20, 20, 120), D3DCOLOR_ARGB(255, 120, 120, 20)};
+		for (int y = 0; y < 4; ++y)
+			for (int x = 0; x < 4; ++x)
+				pixels[(size_t)y * 4 + x] = cols[x];
+		LPDIRECT3DTEXTURE9 texture = CreateTexture(renderer.Device(), 4, 4, pixels);
+		TEST_ASSERT(texture != nullptr);
+		STATEMANAGER.SetTexture(0, texture);
+		STATEMANAGER.SetTexture(1, texture);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_ADD);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_COLORARG1, D3DTA_CURRENT);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_COLORARG2, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_ALPHAARG1, D3DTA_CURRENT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		STATEMANAGER.SetSamplerState(1, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+		STATEMANAGER.SetSamplerState(1, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+		STATEMANAGER.SetSamplerState(1, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+		STATEMANAGER.SetSamplerState(1, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+
+		const uint32_t color = D3DCOLOR_ARGB(255, 255, 255, 255);
+		std::vector<VertexTwoTex> vertices = {
+			{10.0f, 20.0f, -0.5f, color, 0.0f, 0.0f, 0.0f, 0.0f},
+			{110.0f, 20.0f, -0.5f, color, 1.5f, 0.0f, 1.5f, 0.0f},
+			{110.0f, 100.0f, -0.5f, color, 1.5f, 1.0f, 1.5f, 1.0f},
+			{10.0f, 20.0f, -0.5f, color, 0.0f, 0.0f, 0.0f, 0.0f},
+			{110.0f, 100.0f, -0.5f, color, 1.5f, 1.0f, 1.5f, 1.0f},
+			{10.0f, 100.0f, -0.5f, color, 0.0f, 1.0f, 0.0f, 1.0f}};
+		renderer.DrawFvf(kFvfTwoTex, D3DPT_TRIANGLELIST, 2, vertices.data(),
+						 (uint32_t)sizeof(VertexTwoTex));
+		STATEMANAGER.SetTexture(1, nullptr);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+		UnbindTexture(texture);
+	}
+
+	bool VerifyTextureStageSamplers(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "stage_samplers/wrapped_sum", 93, 60, 189, 191, 40, 255, 5);
+		ok &= ProbePixelBytes(image, "stage_samplers/interior_sum", 27, 60, 85, 195, 40, 255, 5);
+		return ok;
+	}
+
+	void SceneTextureMipFilterNoMips(Renderer& renderer)
+	{
+		Ortho(renderer);
+		std::vector<uint32_t> pixels(8 * 8);
+		for (int y = 0; y < 8; ++y)
+			for (int x = 0; x < 8; ++x)
+				pixels[(size_t)y * 8 + x] = (((x / 2) + (y / 2)) & 1)
+					? D3DCOLOR_ARGB(255, 20, 20, 20) : D3DCOLOR_ARGB(255, 240, 240, 240);
+		LPDIRECT3DTEXTURE9 texture = CreateTexture(renderer.Device(), 8, 8, pixels);
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+		STATEMANAGER.SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(20.0f, 20.0f, 26.0f, 26.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		UnbindTexture(texture);
+	}
+
+	bool VerifyTextureMipFilterNoMips(const render::Image& image)
+	{
+		bool ok = true;
+		// 8x8 checker minified to 6x6: MIPFILTER NONE + no mips => level 0
+		// bilinear only. Exact values calibrated on the GL reference.
+		ok &= ProbePixelBytes(image, "mipfilter_nomips/p1", 22, 22, 240, 240, 240, 255, 2);
+		return ok;
+	}
+
 	// G3.2: DXT1/DXT3/DXT5 decode parity. Synthetic blocks pin the endpoint
 	// expansion, the 4-colour rounding (Mesa uses 8-bit fixed weights), the
 	// 3-colour punch-through case, DXT3 explicit alpha and DXT5 alpha ramps in
@@ -2019,6 +2318,13 @@ namespace
 		{"texture_16bit", SceneTexture16Bit},
 		{"texture_dxt1", SceneTextureDxt1},
 		{"texture_dxt345", SceneTextureDxt345, VerifyTextureDxt345},
+		{"texture_mipchain", SceneTextureMipChain, VerifyTextureMipChain},
+		{"texture_mipupdate", SceneTextureMipUpdate, VerifyTextureMipUpdate},
+		{"texture_refinalize", SceneTextureRefinalize, VerifyTextureRefinalize},
+		{"texture_sampler_cache", SceneTextureSamplerCache, VerifyTextureSamplerCache},
+		{"texture_sampler_order", SceneTextureSamplerOrder, VerifyTextureSamplerCache},
+		{"texture_stage_samplers", SceneTextureStageSamplers, VerifyTextureStageSamplers},
+		{"texture_mipfilter_nomips", SceneTextureMipFilterNoMips, VerifyTextureMipFilterNoMips},
 		{"texture_border", SceneTextureBorder, VerifyTextureBorder},
 		{"texture_mip", SceneTextureMip},
 		{"incremental_state", SceneIncrementalState},

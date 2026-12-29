@@ -529,14 +529,18 @@ namespace eterbase
 
 			struct TextureResource
 			{
-					VkImage image = VK_NULL_HANDLE;
-					VkDeviceMemory memory = VK_NULL_HANDLE;
-					VkImageView view = VK_NULL_HANDLE;
-					uint32_t width = 0;
-					uint32_t height = 0;
-					uint32_t mipLevels = 1;
-					bool hasMips = false;
-					VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+				VkImage image = VK_NULL_HANDLE;
+				VkDeviceMemory memory = VK_NULL_HANDLE;
+				VkImageView view = VK_NULL_HANDLE;
+				uint32_t width = 0;
+				uint32_t height = 0;
+				uint32_t mipLevels = 1;
+				// Bumped every time FinalizeTexture swaps the image view (mip
+				// chain recreated); descriptor-set cache keys include it so a
+				// cached set never points at a replaced (pending-destroy) view.
+				uint32_t viewEpoch = 1;
+				bool hasMips = false;
+				VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
 					// Converted RGBA8 levels kept until FinalizeTexture knows the
 					// full mip chain (the image is recreated with mipLevels levels).
 					struct Level
@@ -710,11 +714,12 @@ namespace eterbase
 				VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
 				std::map<PipelineKey, VkPipeline> pipelines;
 				std::map<uint64_t, VkSampler> samplers;
-				// Descriptor sets keyed on (slot, slot generation, sampler key):
-				// the sampler cache key encodes every sampler state bit so two
-				// states that differ only in wrap/border/filter cannot alias.
-				std::map<std::tuple<uint32_t, uint32_t, uint64_t>, VkDescriptorSet> textureSets;
-				std::map<std::tuple<uint32_t, uint32_t, uint64_t>, VkDescriptorSet> textureSets1;
+				// Descriptor sets keyed on (slot, slot generation, view epoch,
+				// sampler key): the sampler cache key encodes every sampler state
+				// bit and the view epoch invalidates sets when a mip chain swap
+				// replaces the image view.
+				std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint64_t>, VkDescriptorSet> textureSets;
+				std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint64_t>, VkDescriptorSet> textureSets1;
 				bool customBorderSupported = false;
 				VkShaderModule vertModule = VK_NULL_HANDLE;
 				VkShaderModule fragModule = VK_NULL_HANDLE;
@@ -725,7 +730,7 @@ namespace eterbase
 				VkShaderModule dofVertModule = VK_NULL_HANDLE;
 				VkShaderModule dofFragModule = VK_NULL_HANDLE;
 				std::map<std::pair<uint32_t, uint32_t>, VkPipeline> dofPipelines;
-				std::map<std::pair<uint64_t, uint64_t>, VkDescriptorSet> dofSets;
+				std::map<std::tuple<uint64_t, uint64_t, uint32_t>, VkDescriptorSet> dofSets;
 
 				// Dynamic buffers.
 				VkBuffer ubo = VK_NULL_HANDLE;
@@ -1741,14 +1746,14 @@ namespace eterbase
 				{
 					const uint64_t k1 = ((uint64_t)colorHandle.id << 32) | colorHandle.generation;
 					const uint64_t k2 = ((uint64_t)depthHandle.id << 32) | depthHandle.generation;
-					const std::pair<uint64_t, uint64_t> key{k1, k2};
+					const std::tuple<uint64_t, uint64_t, uint32_t> key{k1, k2, color.viewEpoch};
 					auto it = dofSets.find(key);
 					if (it != dofSets.end()) return it->second;
 
 					VkSampler sceneSampler = GetSampler(D3DTADDRESS_CLAMP, D3DTADDRESS_CLAMP,
-														D3DTEXF_LINEAR, D3DTEXF_LINEAR, 0);
+														D3DTEXF_LINEAR, D3DTEXF_LINEAR, false, 0);
 					VkSampler depthSampler = GetSampler(D3DTADDRESS_CLAMP, D3DTADDRESS_CLAMP,
-														D3DTEXF_POINT, D3DTEXF_POINT, 0);
+														D3DTEXF_POINT, D3DTEXF_POINT, false, 0);
 					if (!sceneSampler || !depthSampler || !dofSetLayout) return VK_NULL_HANDLE;
 
 					VkDescriptorSetAllocateInfo alloc{};
@@ -1783,16 +1788,18 @@ namespace eterbase
 				}
 
 				VkSampler GetSampler(uint32_t wrapS, uint32_t wrapT, uint32_t mag, uint32_t min,
-									 uint32_t borderColor, uint64_t* outKey = nullptr)
+									 bool hasMips, uint32_t borderColor, uint64_t* outKey = nullptr)
 				{
 					// Full state key: addressing modes are 3 bits each (WRAP,
-					// MIRROR, CLAMP, BORDER, MIRRORONCE), filters 3 bits, and the
-					// border colour is the full D3DCOLOR.
+					// MIRROR, CLAMP, BORDER, MIRRORONCE), filters 3 bits, the
+					// mip-chain flag 1 bit and the border colour is the full
+					// D3DCOLOR.
 					const uint64_t key = (uint64_t)(wrapS & 0x7u) |
 										 ((uint64_t)(wrapT & 0x7u) << 3) |
 										 ((uint64_t)(mag & 0x7u) << 6) |
 										 ((uint64_t)(min & 0x7u) << 9) |
-										 ((uint64_t)borderColor << 12);
+										 ((uint64_t)(hasMips ? 1u : 0u) << 12) |
+										 ((uint64_t)borderColor << 13);
 					if (outKey) *outKey = key;
 					auto it = samplers.find(key);
 					if (it != samplers.end()) return it->second;
@@ -1820,6 +1827,12 @@ namespace eterbase
 					info.compareEnable = VK_FALSE;
 					info.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
 					info.unnormalizedCoordinates = VK_FALSE;
+					// Upper mip levels are sampled when the chain exists; without
+					// mips the sampler is clamped to level 0 (default minLod/maxLod
+					// were both 0, which limited every sampler to the base level).
+					info.minLod = 0.0f;
+					info.maxLod = hasMips ? VK_LOD_CLAMP_NONE : 0.0f;
+					info.mipLodBias = 0.0f;
 					VkSamplerCustomBorderColorCreateInfoEXT customBorder{};
 					if (customBorderSupported &&
 						(wrapS == D3DTADDRESS_BORDER || wrapT == D3DTADDRESS_BORDER))
@@ -1841,11 +1854,14 @@ namespace eterbase
 				}
 
 				VkDescriptorSet GetTextureSet(uint32_t slotIndex, uint32_t generation,
-											  const TextureResource& texture, uint64_t samplerKey, VkSampler sampler)
+											  uint32_t viewEpoch, const TextureResource& texture,
+											  uint64_t samplerKey, VkSampler sampler)
 				{
 					// The generation keeps a recycled slot from reusing a descriptor
-					// set that still points at the destroyed image view.
-					const std::tuple<uint32_t, uint32_t, uint64_t> key{slotIndex, generation, samplerKey};
+					// set that still points at the destroyed image view; the view
+					// epoch invalidates sets after a mip-chain view swap.
+					const std::tuple<uint32_t, uint32_t, uint32_t, uint64_t> key{
+						slotIndex, generation, viewEpoch, samplerKey};
 					auto it = textureSets.find(key);
 					if (it != textureSets.end()) return it->second;
 
@@ -1887,9 +1903,11 @@ namespace eterbase
 				}
 
 				VkDescriptorSet GetTextureSet1(uint32_t slotIndex, uint32_t generation,
-											   const TextureResource& texture, uint64_t samplerKey, VkSampler sampler)
+											   uint32_t viewEpoch, const TextureResource& texture,
+											   uint64_t samplerKey, VkSampler sampler)
 				{
-					const std::tuple<uint32_t, uint32_t, uint64_t> key{slotIndex, generation, samplerKey};
+					const std::tuple<uint32_t, uint32_t, uint32_t, uint64_t> key{
+						slotIndex, generation, viewEpoch, samplerKey};
 					auto it = textureSets1.find(key);
 					if (it != textureSets1.end()) return it->second;
 
@@ -2440,7 +2458,8 @@ namespace eterbase
 
 				// Uploads a set of converted RGBA8 levels into a mipmapped image in
 				// one submission.
-				bool UploadLevelsToImage(VkImage image, const std::vector<TextureResource::Level>& levels,
+				bool UploadLevelsToImage(VkImage image, VkImageLayout oldLayout,
+										 const std::vector<TextureResource::Level>& levels,
 										 uint32_t mipLevels)
 				{
 					if (levels.empty()) return false;
@@ -2467,10 +2486,17 @@ namespace eterbase
 					}
 					if (regions.empty()) return false;
 
+					VkPipelineStageFlags srcStage = StageForLayout(oldLayout);
+					VkAccessFlags srcAccess = AccessForLayout(oldLayout);
+					if (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+					{
+						srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+						srcAccess = 0;
+					}
 					return SubmitOneTime([&](VkCommandBuffer c) {
-						CmdTransition(c, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-									  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
-									  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, mipLevels);
+						CmdTransition(c, image, VK_IMAGE_ASPECT_COLOR_BIT, oldLayout,
+									  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, srcAccess, VK_ACCESS_TRANSFER_WRITE_BIT,
+									  srcStage, VK_PIPELINE_STAGE_TRANSFER_BIT, mipLevels);
 						vkCmdCopyBufferToImage(c, uploadBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 											   (uint32_t)regions.size(), regions.data());
 						CmdTransition(c, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -2779,6 +2805,7 @@ namespace eterbase
 
 			if (level == 0)
 			{
+				const bool created = !tex.image;
 				if (!tex.image)
 				{
 					if (!m_impl->CreateImage(width, height, VK_FORMAT_R8G8B8A8_UNORM,
@@ -2791,6 +2818,13 @@ namespace eterbase
 					tex.mipLevels = 1;
 				}
 				// Upload level 0 now so the texture is usable before FinalizeTexture.
+				// When commands are already recorded in the command buffer, an
+				// in-place upload would also change the texture contents seen by
+				// those earlier draws: defer to FinalizeTexture, which allocates a
+				// new image (snapshot) and leaves the old view alive for the
+				// recorded commands.
+				if (!created && m_impl->cmdRecording)
+					return;
 				for (const auto& stored : tex.levels)
 				{
 					if (stored.level == 0)
@@ -2824,35 +2858,61 @@ namespace eterbase
 			ResourceSlot* slot = m_impl->Lookup(texture, ResourceKind::Texture);
 			if (!slot) return;
 			TextureResource& tex = slot->texture;
-			tex.hasMips = maxLevel > 0;
-			if (!tex.image || maxLevel == 0 || tex.mipLevels == maxLevel + 1) return;
-			if (!m_impl->EnsureDevice()) return;
-
-			// The image was created with one level; recreate it with the full mip
-			// chain and upload every level that was provided.
-			const uint32_t mipLevels = maxLevel + 1;
-			VkImage image = VK_NULL_HANDLE;
-			VkDeviceMemory memory = VK_NULL_HANDLE;
-			VkImageView view = VK_NULL_HANDLE;
-			if (!m_impl->CreateImage(tex.width, tex.height, VK_FORMAT_R8G8B8A8_UNORM,
-									 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-									 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-									 VK_IMAGE_ASPECT_COLOR_BIT, image, memory, view, mipLevels))
-				return;
-			if (!m_impl->UploadLevelsToImage(image, tex.levels, mipLevels))
+			const bool wantMips = maxLevel > 0;
+			if (!tex.image)
 			{
-				vkDestroyImageView(m_impl->device, view, nullptr);
-				vkDestroyImage(m_impl->device, image, nullptr);
-				vkFreeMemory(m_impl->device, memory, nullptr);
+				tex.hasMips = wantMips;
 				return;
 			}
-			// The old image may still be referenced by a recorded command buffer.
-			m_impl->DropFramebuffersForView(tex.view);
-			m_impl->pendingDestroy.push_back({tex.view, tex.image, tex.memory});
-			tex.image = image;
-			tex.memory = memory;
-			tex.view = view;
-			tex.mipLevels = mipLevels;
+			if (!m_impl->EnsureDevice()) return;
+			const uint32_t mipLevels = maxLevel + 1;
+			// A mid-frame unlock must not mutate an image that already-recorded
+			// draws reference: snapshot into a fresh image view (new viewEpoch)
+			// and leave the old one pending-destroy until the frame is flushed.
+			const bool snapshot = m_impl->cmdRecording;
+			if (tex.mipLevels != mipLevels || snapshot)
+			{
+				// The image was created with one level (or another chain size):
+				// recreate it with the full mip chain and upload every stored
+				// level.
+				VkImage image = VK_NULL_HANDLE;
+				VkDeviceMemory memory = VK_NULL_HANDLE;
+				VkImageView view = VK_NULL_HANDLE;
+				if (!m_impl->CreateImage(tex.width, tex.height, VK_FORMAT_R8G8B8A8_UNORM,
+										 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+										 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+										 VK_IMAGE_ASPECT_COLOR_BIT, image, memory, view, mipLevels))
+					return;
+				if (!m_impl->UploadLevelsToImage(image, VK_IMAGE_LAYOUT_UNDEFINED, tex.levels, mipLevels))
+				{
+					vkDestroyImageView(m_impl->device, view, nullptr);
+					vkDestroyImage(m_impl->device, image, nullptr);
+					vkFreeMemory(m_impl->device, memory, nullptr);
+					return;
+				}
+				// The old image may still be referenced by a recorded command buffer.
+				m_impl->DropFramebuffersForView(tex.view);
+				m_impl->pendingDestroy.push_back({tex.view, tex.image, tex.memory});
+				tex.image = image;
+				tex.memory = memory;
+				tex.view = view;
+				tex.mipLevels = mipLevels;
+				tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+				tex.viewEpoch += 1;
+				tex.hasMips = wantMips;
+				return;
+			}
+			tex.hasMips = wantMips;
+			if (!wantMips)
+				return;
+			// Same chain size: unlock may have overwritten lower mip levels, so
+			// reupload every stored level into the existing image (the old code
+			// returned early and kept stale lower mips).
+			if (!m_impl->UploadLevelsToImage(tex.image, tex.layout, tex.levels, mipLevels))
+			{
+				std::fprintf(stderr, "[VK] failed to reupload mip levels\n");
+				return;
+			}
 			tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		}
 
@@ -3644,17 +3704,19 @@ namespace eterbase
 			{
 				uint64_t samplerKey = 0;
 				VkSampler vkSampler = m_impl->GetSampler(sampler.addressU, sampler.addressV, sampler.magFilter,
-														 sampler.minFilter, sampler.borderColor, &samplerKey);
+														 sampler.minFilter, state.textureHasMips[0],
+														 sampler.borderColor, &samplerKey);
 				const uint32_t slotIndex = state.textures[0].id;
-				set = m_impl->GetTextureSet(slotIndex, state.textures[0].generation, texture->texture,
-											samplerKey, vkSampler);
+				set = m_impl->GetTextureSet(slotIndex, state.textures[0].generation,
+											texture->texture.viewEpoch, texture->texture, samplerKey, vkSampler);
 			}
 			else
 			{
 				uint64_t samplerKey = 0;
 				VkSampler vkSampler = m_impl->GetSampler(D3DTADDRESS_CLAMP, D3DTADDRESS_CLAMP, D3DTEXF_POINT,
-														 D3DTEXF_POINT, 0, &samplerKey);
-				set = m_impl->GetTextureSet(0xFFFFFFFEu, 0, m_impl->dummyTexture.texture, samplerKey, vkSampler);
+														 D3DTEXF_POINT, false, 0, &samplerKey);
+				set = m_impl->GetTextureSet(0xFFFFFFFEu, 0, m_impl->dummyTexture.texture.viewEpoch,
+											m_impl->dummyTexture.texture, samplerKey, vkSampler);
 			}
 			if (!set) return;
 
@@ -3665,17 +3727,18 @@ namespace eterbase
 				uint64_t samplerKey1 = 0;
 				VkSampler vkSampler1 = m_impl->GetSampler(sampler1.addressU, sampler1.addressV,
 														  sampler1.magFilter, sampler1.minFilter,
-														  sampler1.borderColor, &samplerKey1);
+														  state.textureHasMips[1], sampler1.borderColor, &samplerKey1);
 				set1 = m_impl->GetTextureSet1(state.textures[1].id, state.textures[1].generation,
-											  texture1->texture, samplerKey1, vkSampler1);
+											  texture1->texture.viewEpoch, texture1->texture, samplerKey1,
+											  vkSampler1);
 			}
 			else
 			{
 				uint64_t samplerKey1 = 0;
 				VkSampler vkSampler1 = m_impl->GetSampler(D3DTADDRESS_CLAMP, D3DTADDRESS_CLAMP, D3DTEXF_POINT,
-														  D3DTEXF_POINT, 0, &samplerKey1);
-				set1 = m_impl->GetTextureSet1(0xFFFFFFFEu, 0, m_impl->dummyTexture.texture, samplerKey1,
-											  vkSampler1);
+														  D3DTEXF_POINT, false, 0, &samplerKey1);
+				set1 = m_impl->GetTextureSet1(0xFFFFFFFEu, 0, m_impl->dummyTexture.texture.viewEpoch,
+											  m_impl->dummyTexture.texture, samplerKey1, vkSampler1);
 			}
 			if (!set1) return;
 
