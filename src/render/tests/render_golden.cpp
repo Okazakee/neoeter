@@ -2839,6 +2839,111 @@ namespace
 		return ok;
 	}
 
+	// ---------------------------------------------------------------------------
+	// P1-4 G4.5: GL fixed-function light cache across world changes and FBO
+	// switches
+	// ---------------------------------------------------------------------------
+	// The GL backend caches the applied fixed-function lighting (lights,
+	// material, global ambient, specular enable) keyed on the view matrix.
+	// D3D9 lights are world-space and transformed by the view at set time, so a
+	// world matrix change must not change the shading (cache stays valid), and
+	// a render-target pass in between (FBO switch, different lighting state)
+	// must not disturb the cached state on return. Draw A (identity world),
+	// B (world translated, same lights) and C (after the FBO round trip) must
+	// shade identically.
+	void SceneLightCacheFbo(Renderer& renderer)
+	{
+		Perspective(renderer, 0.0f, 0.0f, 6.0f);
+		STATEMANAGER.SetRenderState(D3DRS_LIGHTING, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_SPECULARENABLE, FALSE);
+		STATEMANAGER.SetRenderState(D3DRS_AMBIENT, 0xFF202020);
+
+		D3DLIGHT9 light;
+		std::memset(&light, 0, sizeof(light));
+		light.Type = D3DLIGHT_DIRECTIONAL;
+		light.Diffuse.r = 1.0f;
+		light.Diffuse.g = 0.8f;
+		light.Diffuse.b = 0.6f;
+		light.Diffuse.a = 1.0f;
+		light.Ambient.r = 0.1f;
+		light.Ambient.g = 0.1f;
+		light.Ambient.b = 0.1f;
+		light.Direction.x = 0.3f;
+		light.Direction.y = 0.4f;
+		light.Direction.z = -0.866f;
+		TEST_ASSERT(renderer.Device()->SetLight(0, &light) == S_OK);
+		TEST_ASSERT(renderer.Device()->LightEnable(0, TRUE) == S_OK);
+
+		D3DMATERIAL9 material;
+		std::memset(&material, 0, sizeof(material));
+		material.Diffuse.r = 0.9f;
+		material.Diffuse.g = 0.5f;
+		material.Diffuse.b = 0.3f;
+		material.Diffuse.a = 1.0f;
+		material.Ambient.r = 0.3f;
+		material.Ambient.g = 0.4f;
+		material.Ambient.b = 0.6f;
+		material.Ambient.a = 1.0f;
+		material.Emissive.r = 0.05f;
+		material.Emissive.g = 0.05f;
+		material.Emissive.b = 0.1f;
+		TEST_ASSERT(renderer.Device()->SetMaterial(&material) == S_OK);
+
+		std::vector<VertexNormal> quad = {
+			{-1.0f,  1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0xFFFFFFFF, 0.0f, 0.0f},
+			{ 1.0f,  1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0xFFFFFFFF, 1.0f, 0.0f},
+			{ 1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0xFFFFFFFF, 1.0f, 1.0f},
+			{-1.0f,  1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0xFFFFFFFF, 0.0f, 0.0f},
+			{ 1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0xFFFFFFFF, 1.0f, 1.0f},
+			{-1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0xFFFFFFFF, 0.0f, 1.0f},
+		};
+
+		D3DXMATRIX identity;
+		D3DXMatrixIdentity(&identity);
+		STATEMANAGER.SetTransform(D3DTS_WORLD, &identity);
+		renderer.DrawFvf(kFvfNormal, D3DPT_TRIANGLELIST, 2, quad.data(), (uint32_t)sizeof(VertexNormal));
+
+		D3DXMATRIX world = identity;
+		world._41 = 1.7f;
+		STATEMANAGER.SetTransform(D3DTS_WORLD, &world);
+		renderer.DrawFvf(kFvfNormal, D3DPT_TRIANGLELIST, 2, quad.data(), (uint32_t)sizeof(VertexNormal));
+
+		LPDIRECT3DTEXTURE9 rt = nullptr;
+		LPDIRECT3DSURFACE9 surface = nullptr;
+		TEST_ASSERT(CreateRenderTarget(renderer.Device(), 32, 32, &rt, &surface));
+		renderer.Device()->SetRenderTarget(0, surface);
+		STATEMANAGER.SetRenderState(D3DRS_LIGHTING, FALSE);
+		STATEMANAGER.SetTransform(D3DTS_WORLD, &identity);
+		SetViewportRect(renderer, 0, 0, 32, 32);
+		renderer.Device()->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_ARGB(255, 10, 10, 10), 1.0f, 0);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(0.0f, 0.0f, 32.0f, 32.0f, -0.5f, D3DCOLOR_ARGB(255, 40, 200, 120)));
+		renderer.Device()->SetRenderTarget(0, nullptr);
+		renderer.Device()->SetDepthStencilSurface(nullptr);
+		SetViewportRect(renderer, 0, 0, kWidth, kHeight);
+		STATEMANAGER.SetRenderState(D3DRS_LIGHTING, TRUE);
+		STATEMANAGER.SetTransform(D3DTS_WORLD, &identity);
+		renderer.DrawFvf(kFvfNormal, D3DPT_TRIANGLELIST, 2, quad.data(), (uint32_t)sizeof(VertexNormal));
+
+		surface->Release();
+		rt->Release();
+	}
+
+	bool VerifyLightCacheFbo(const render::Image& image)
+	{
+		bool ok = true;
+		// A/C quad centre (80,60) and B quad centre (~109,60) must shade
+		// identically; the shading must be lit (not the white vertex colour).
+		const uint8_t* a = &image.rgba[((size_t)60 * image.width + 80) * 4];
+		const uint8_t* b = &image.rgba[((size_t)60 * image.width + 109) * 4];
+		std::printf("[info] light_cache_fbo a=(%u,%u,%u) b=(%u,%u,%u)\n", a[0], a[1], a[2], b[0], b[1], b[2]);
+		ok &= a[0] > 40 && a[0] < 250; // lit, not background and not white
+		for (int c = 0; c < 3; ++c)
+			if (std::abs((int)a[c] - (int)b[c]) > 2)
+				ok = false;
+		return ok;
+	}
+
 	struct Scene
 	{
 			const char* name;
@@ -2911,6 +3016,7 @@ namespace
 		{"alpha_ref_equal", SceneAlphaRefEqual, VerifyAlphaRefEqual},
 		{"clip_nearfar", SceneClipNearFar, VerifyClipNearFar},
 		{"stencil_ignored", SceneStencilIgnored, VerifyStencilIgnored},
+		{"light_cache_fbo", SceneLightCacheFbo, VerifyLightCacheFbo},
 	};
 
 	// ---------------------------------------------------------------------------
