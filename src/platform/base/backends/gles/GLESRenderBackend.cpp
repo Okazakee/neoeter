@@ -240,14 +240,18 @@ layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec4 aColor;
 layout(location = 2) in vec2 aTexCoord;
 layout(location = 3) in vec3 aNormal;
+layout(location = 4) in vec2 aTexCoord1;
 
 uniform mat4 uProj;
 uniform mat4 uView;
 uniform mat4 uWorld;
 uniform mat4 uTexMatrix;
+uniform mat4 uTexMatrix1;
 uniform vec4 uPrimaryColor;
 uniform bool uHasColor;
 uniform bool uHasTexCoord;
+uniform vec4 uStage0Params; // x tci mode, y projected, z transform active, w vertex texcoords
+uniform vec4 uStage1Params; // x tci mode, y projected, z transform active, w vertex texcoords
 
 // Fixed-function lighting, mirroring the GL backend's GL_LIGHT/glMaterial
 // state; light positions and directions arrive in eye space.
@@ -273,6 +277,7 @@ uniform vec4 uNormalMat2;
 out vec4 vColor;
 out vec2 vTexCoord;
 out float vFogCoord;
+out vec2 vTexCoord1;
 
 vec4 FixedFunctionLighting(vec3 eyePos, vec3 objectNormal)
 {
@@ -322,6 +327,42 @@ vec4 FixedFunctionLighting(vec3 eyePos, vec3 objectNormal)
 	return vec4(clamp(color, 0.0, 1.0), uMatDiffuse.a);
 }
 
+// Texture coordinate generation, mirroring GLRenderBackend::ApplyState: the
+// stage texture matrix multiplies the generated (or vertex-provided)
+// coordinates. Mode values are the D3DTSS_TCI_* selector bits (TCI >> 16):
+// 0 passthru, 1 cameraspace-normal, 2 cameraspace-position,
+// 3 cameraspace-reflection, 4 spheremap.
+vec2 StageTexCoord(vec2 vertexCoord, float hasVertexCoord, vec4 params, mat4 texMatrix,
+				   vec4 eyePos, vec3 eyeNormal)
+{
+	int mode = int(params.x + 0.5);
+	vec4 c;
+	if (mode == 2)
+		c = texMatrix * vec4(eyePos.xyz, 1.0);
+	else if (mode == 1)
+		c = texMatrix * vec4(eyeNormal, 1.0);
+	else if (mode == 3)
+	{
+		vec3 u = normalize(eyePos.xyz);
+		c = texMatrix * vec4(2.0 * dot(eyeNormal, u) * eyeNormal - u, 1.0);
+	}
+	else if (mode == 4)
+	{
+		vec3 u = normalize(eyePos.xyz);
+		float m = 2.0 * sqrt(max(u.x * u.x + u.y * u.y + (u.z + 1.0) * (u.z + 1.0), 1e-20));
+		c = texMatrix * vec4(u.x / m + 0.5, u.y / m + 0.5, 0.0, 1.0);
+	}
+	else if (hasVertexCoord > 0.5)
+		c = texMatrix * vec4(vertexCoord, 0.0, 1.0);
+	else
+		// No per-vertex coordinates for this stage: the GL backend keeps the
+		// legacy eye-linear behaviour applied through the texture matrix.
+		c = texMatrix * vec4(eyePos.xyz, 1.0);
+	if (params.y > 0.5)
+		return c.xy / (abs(c.w) > 1e-20 ? c.w : 1.0);
+	return c.xy;
+}
+
 void main()
 {
 	vec4 viewPos = uView * (uWorld * vec4(aPosition, 1.0));
@@ -332,7 +373,10 @@ void main()
 	if (uLighting)
 		vColor = FixedFunctionLighting(viewPos.xyz, aNormal);
 
-	vTexCoord = uHasTexCoord ? (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy : vec2(0.0);
+	mat3 normalMat = mat3(uNormalMat0.xyz, uNormalMat1.xyz, uNormalMat2.xyz);
+	vec3 eyeNormal = normalize(normalMat * aNormal);
+	vTexCoord = StageTexCoord(aTexCoord, uStage0Params.w, uStage0Params, uTexMatrix, viewPos, eyeNormal);
+	vTexCoord1 = StageTexCoord(aTexCoord1, uStage1Params.w, uStage1Params, uTexMatrix1, viewPos, eyeNormal);
 
 	// GL fixed-function fog uses the eye-space depth as the fog coordinate.
 	vFogCoord = -viewPos.z;
@@ -345,6 +389,7 @@ precision highp float;
 in vec4 vColor;
 in vec2 vTexCoord;
 in float vFogCoord;
+in vec2 vTexCoord1;
 
 uniform sampler2D uTexture;
 uniform bool uUseTexture;
@@ -354,6 +399,10 @@ uniform int uColorArg2;
 uniform int uAlphaOp;
 uniform int uAlphaArg1;
 uniform int uAlphaArg2;
+uniform sampler2D uTexture1;
+uniform bool uUseTexture1;
+uniform vec4 uStage1ColorOp; // x colorOp, y colorArg1, z colorArg2, w alphaOp
+uniform vec4 uStage1AlphaOp; // x alphaArg1, y alphaArg2
 uniform vec4 uTexFactor;
 uniform bool uAlphaTest;
 uniform int uAlphaFunc;
@@ -367,27 +416,65 @@ uniform vec4 uFogColor;
 
 out vec4 fragColor;
 
-vec4 ArgValue(int arg, vec4 texel, vec4 current)
+vec4 ArgSource(int arg, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
 {
 	int sel = arg & 0x0F;
-	if (sel == 2) return texel;        // D3DTA_TEXTURE
-	if (sel == 0) return vColor;       // D3DTA_DIFFUSE
-	if (sel == 1) return current;      // D3DTA_CURRENT
-	if (sel == 3) return uTexFactor;   // D3DTA_TFACTOR
+	if (sel == 2) return texel;            // D3DTA_TEXTURE
+	if (sel == 0) return primary;          // D3DTA_DIFFUSE
+	if (sel == 4) return primary;          // D3DTA_SPECULAR (GL: primary colour)
+	if (sel == 1) return current;          // D3DTA_CURRENT
+	if (sel == 5) return current;          // D3DTA_TEMP (GL: previous)
+	if (sel == 3) return tfactor;          // D3DTA_TFACTOR
+	if (sel == 6) return tfactor;          // D3DTA_CONSTANT (GL: constant colour)
 	return texel;
 }
 
-vec4 Combine(int op, int arg1, int arg2, vec4 texel, vec4 current)
+vec3 ColorOperand(int arg, vec4 s)
 {
-	vec4 s1 = ArgValue(arg1, texel, current);
-	vec4 s2 = ArgValue(arg2, texel, current);
-	if (op == 2) return s1;                              // SELECTARG1
-	if (op == 3) return s2;                              // SELECTARG2
-	if (op == 5) return clamp(s1 * s2 * 2.0, 0.0, 1.0);  // MODULATE2X
-	if (op == 7) return clamp(s1 + s2, 0.0, 1.0);        // ADD
-	if (op == 8) return clamp(s1 + s2 - 0.5, 0.0, 1.0);  // ADDSIGNED
-	if (op == 10) return clamp(s1 - s2, 0.0, 1.0);       // SUBTRACT
-	return clamp(s1 * s2, 0.0, 1.0);                     // MODULATE / default
+	if ((arg & 0x20) != 0) return vec3(s.a);        // D3DTA_ALPHAREPLICATE -> GL_SRC_ALPHA
+	if ((arg & 0x10) != 0) return vec3(1.0) - s.rgb; // D3DTA_COMPLEMENT -> ONE_MINUS_SRC_COLOR
+	return s.rgb;
+}
+
+float AlphaOperand(int arg, vec4 s)
+{
+	if ((arg & 0x10) != 0) return 1.0 - s.a;        // D3DTA_COMPLEMENT -> ONE_MINUS_SRC_ALPHA
+	return s.a;
+}
+
+vec3 CombineColor(int op, int arg1, int arg2, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
+{
+	vec4 s0v = ArgSource(arg1, texel, current, primary, tfactor);
+	vec4 s1v = ArgSource(arg2, texel, current, primary, tfactor);
+	vec3 s0 = ColorOperand(arg1, s0v);
+	vec3 s1 = ColorOperand(arg2, s1v);
+	if (op == 1) return current.rgb;                       // D3DTOP_DISABLE
+	if (op == 2) return s0;                                // D3DTOP_SELECTARG1
+	if (op == 3) return s1;                                // D3DTOP_SELECTARG2
+	if (op == 5) return s0 * s1 * 2.0;                     // D3DTOP_MODULATE2X
+	if (op == 6) return s0 * s1 * 4.0;                     // D3DTOP_MODULATE4X
+	if (op == 7) return s0 + s1;                           // D3DTOP_ADD
+	if (op == 8) return s0 + s1 - 0.5;                     // D3DTOP_ADDSIGNED
+	if (op == 10) return s0 - s1;                          // D3DTOP_SUBTRACT
+	// GL_INTERPOLATE computes SRC0 * SRC2 + SRC1 * (1 - SRC2), with SRC2 = the
+	// alpha of texture / previous / constant colour.
+	if (op == 13) return s0 * texel.a + s1 * (1.0 - texel.a);
+	if (op == 14) return s0 * tfactor.a + s1 * (1.0 - tfactor.a);
+	if (op == 16) return s0 * current.a + s1 * (1.0 - current.a);
+	if (op == 18 || op == 19 || op == 20 || op == 21) return current.rgb + s1;
+	return s0 * s1;                                        // D3DTOP_MODULATE / default
+}
+
+float CombineAlpha(int op, int arg1, int arg2, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
+{
+	float s0 = AlphaOperand(arg1, ArgSource(arg1, texel, current, primary, tfactor));
+	float s1 = AlphaOperand(arg2, ArgSource(arg2, texel, current, primary, tfactor));
+	if (op == 1) return current.a;                         // D3DTOP_DISABLE
+	if (op == 2) return s0;                                // D3DTOP_SELECTARG1
+	if (op == 3) return s1;                                // D3DTOP_SELECTARG2
+	if (op == 7 || op == 8) return s0 + s1;                // GL: ADD and ADDSIGNED both use GL_ADD
+	if (op == 10) return s0 - s1;                          // D3DTOP_SUBTRACT
+	return s0 * s1;                                        // D3DTOP_MODULATE / default
 }
 
 bool AlphaPass(float a)
@@ -404,16 +491,23 @@ bool AlphaPass(float a)
 
 void main()
 {
-	vec4 color;
+	vec4 color = vColor;
 	if (uUseTexture)
 	{
 		vec4 texel = texture(uTexture, vTexCoord);
-		color.rgb = Combine(uColorOp, uColorArg1, uColorArg2, texel, vColor).rgb;
-		color.a = Combine(uAlphaOp, uAlphaArg1, uAlphaArg2, texel, vColor).a;
+		color.rgb = clamp(CombineColor(uColorOp, uColorArg1, uColorArg2, texel, vColor, vColor, uTexFactor), 0.0, 1.0);
+		color.a = clamp(CombineAlpha(uAlphaOp, uAlphaArg1, uAlphaArg2, texel, vColor, vColor, uTexFactor), 0.0, 1.0);
 	}
-	else
+
+	// Stage 1, chained on the stage 0 result (GL_PREVIOUS).
+	if (uUseTexture1)
 	{
-		color = vColor;
+		vec4 texel = texture(uTexture1, vTexCoord1);
+		vec4 previous = color;
+		color.rgb = clamp(CombineColor(int(uStage1ColorOp.x), int(uStage1ColorOp.y), int(uStage1ColorOp.z),
+									   texel, previous, vColor, uTexFactor), 0.0, 1.0);
+		color.a = clamp(CombineAlpha(int(uStage1ColorOp.w), int(uStage1AlphaOp.x), int(uStage1AlphaOp.y),
+									 texel, previous, vColor, uTexFactor), 0.0, 1.0);
 	}
 
 	if (uAlphaTest && !AlphaPass(color.a))
@@ -475,6 +569,11 @@ void main()
 			{
 				glDeleteProgram(m_program);
 				m_program = 0;
+			}
+			if (m_dofProgram)
+			{
+				glDeleteProgram(m_dofProgram);
+				m_dofProgram = 0;
 			}
 			if (m_vao)
 			{
@@ -613,6 +712,13 @@ void main()
 			m_uNormalMat0 = glGetUniformLocation(program, "uNormalMat0");
 			m_uNormalMat1 = glGetUniformLocation(program, "uNormalMat1");
 			m_uNormalMat2 = glGetUniformLocation(program, "uNormalMat2");
+			m_uTexMatrix1 = glGetUniformLocation(program, "uTexMatrix1");
+			m_uStage0Params = glGetUniformLocation(program, "uStage0Params");
+			m_uStage1Params = glGetUniformLocation(program, "uStage1Params");
+			m_uTexture1 = glGetUniformLocation(program, "uTexture1");
+			m_uUseTexture1 = glGetUniformLocation(program, "uUseTexture1");
+			m_uStage1ColorOp = glGetUniformLocation(program, "uStage1ColorOp");
+			m_uStage1AlphaOp = glGetUniformLocation(program, "uStage1AlphaOp");
 
 			glGenVertexArrays(1, &m_vao);
 			glGenBuffers(1, &m_vbo);
@@ -887,12 +993,199 @@ void main()
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, slot->glName, 0);
 		}
 
-		bool GLESRenderBackend::PostProcessDepthOfField(RenderHandle, RenderHandle,
-														const DepthOfFieldParams&, uint32_t, uint32_t)
+		bool GLESRenderBackend::EnsureDepthOfFieldProgram()
 		{
-			// Not ported yet: the GL backend's DOF pass is a desktop GLSL 1.20
-			// shader with fixed-function draw calls. Documented gap.
-			return false;
+			if (m_dofProgram) return true;
+			if (m_dofProgramTried) return false;
+			m_dofProgramTried = true;
+
+			// ES 3.00 port of the desktop GL DOF pass (GLRenderBackend::
+			// EnsureDepthOfFieldProgram): same linearised depth, circle of
+			// confusion and 12-tap disc blur, same full-screen quad (the quad
+			// is derived from gl_VertexID, so no vertex buffer is needed).
+			static const char* s_vertexSource = R"GLSL(#version 300 es
+precision highp float;
+out vec2 vUv;
+void main()
+{
+	bool right = (gl_VertexID == 1 || gl_VertexID == 3);
+	bool top = (gl_VertexID == 2 || gl_VertexID == 3);
+	gl_Position = vec4(right ? 1.0 : -1.0, top ? 1.0 : -1.0, 0.0, 1.0);
+	vUv = vec2(right ? 1.0 : 0.0, top ? 0.0 : 1.0);
+}
+)GLSL";
+
+			static const char* s_fragmentSource = R"GLSL(#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uScene;
+uniform sampler2D uDepth;
+uniform vec2 uTexel;
+uniform float uNear;
+uniform float uFar;
+uniform float uFocus;
+uniform float uRange;
+uniform float uBlur;
+out vec4 fragColor;
+
+float LinearDepth(float d)
+{
+	return (uNear * uFar) / (uFar - d * (uFar - uNear));
+}
+
+void main()
+{
+	float viewZ = LinearDepth(texture(uDepth, vUv).r);
+	float coc = clamp((abs(viewZ - uFocus) - uRange) / max(uRange, 1.0), 0.0, 1.0);
+	coc = coc * coc * (3.0 - 2.0 * coc);
+	vec3 color = texture(uScene, vUv).rgb;
+
+	if (coc > 0.001 && uBlur > 0.001)
+	{
+		vec2 offset = uTexel * (coc * uBlur);
+		vec3 accum = color;
+		float weight = 1.0;
+
+		accum += texture(uScene, vUv + vec2(0.5, 0.0) * offset).rgb;
+		weight += 1.0;
+		accum += texture(uScene, vUv + vec2(0.25, 0.433) * offset).rgb;
+		weight += 1.0;
+		accum += texture(uScene, vUv + vec2(-0.25, 0.433) * offset).rgb;
+		weight += 1.0;
+		accum += texture(uScene, vUv + vec2(-0.5, 0.0) * offset).rgb;
+		weight += 1.0;
+		accum += texture(uScene, vUv + vec2(-0.25, -0.433) * offset).rgb;
+		weight += 1.0;
+		accum += texture(uScene, vUv + vec2(0.25, -0.433) * offset).rgb;
+		weight += 1.0;
+		accum += texture(uScene, vUv + vec2(0.866, 0.5) * offset).rgb;
+		weight += 1.0;
+		accum += texture(uScene, vUv + vec2(0.0, 1.0) * offset).rgb;
+		weight += 1.0;
+		accum += texture(uScene, vUv + vec2(-0.866, 0.5) * offset).rgb;
+		weight += 1.0;
+		accum += texture(uScene, vUv + vec2(-0.866, -0.5) * offset).rgb;
+		weight += 1.0;
+		accum += texture(uScene, vUv + vec2(0.0, -1.0) * offset).rgb;
+		weight += 1.0;
+		accum += texture(uScene, vUv + vec2(0.866, -0.5) * offset).rgb;
+		weight += 1.0;
+
+		color = accum / weight;
+	}
+
+	fragColor = vec4(color, 1.0);
+}
+)GLSL";
+
+			GLuint vertexShader = CompileShader(GL_VERTEX_SHADER, s_vertexSource, "dof vertex");
+			if (!vertexShader) return false;
+			GLuint fragmentShader = CompileShader(GL_FRAGMENT_SHADER, s_fragmentSource, "dof fragment");
+			if (!fragmentShader)
+			{
+				glDeleteShader(vertexShader);
+				return false;
+			}
+
+			GLuint program = glCreateProgram();
+			glAttachShader(program, vertexShader);
+			glAttachShader(program, fragmentShader);
+			glLinkProgram(program);
+			glDeleteShader(vertexShader);
+			glDeleteShader(fragmentShader);
+
+			GLint linked = 0;
+			glGetProgramiv(program, GL_LINK_STATUS, &linked);
+			if (!linked)
+			{
+				char log[1024] = {};
+				glGetProgramInfoLog(program, (GLsizei)sizeof(log), nullptr, log);
+				std::fprintf(stderr, "[GLES] DOF program: %s\n", log);
+				glDeleteProgram(program);
+				return false;
+			}
+
+			m_dofProgram = program;
+			m_dofSceneTexture = glGetUniformLocation(program, "uScene");
+			m_dofDepthTexture = glGetUniformLocation(program, "uDepth");
+			m_dofTexelSize = glGetUniformLocation(program, "uTexel");
+			m_dofNearZ = glGetUniformLocation(program, "uNear");
+			m_dofFarZ = glGetUniformLocation(program, "uFar");
+			m_dofFocusDistance = glGetUniformLocation(program, "uFocus");
+			m_dofFocusRange = glGetUniformLocation(program, "uRange");
+			m_dofBlurRadius = glGetUniformLocation(program, "uBlur");
+			return true;
+		}
+
+		bool GLESRenderBackend::PostProcessDepthOfField(RenderHandle colorTexture, RenderHandle depthTexture,
+														const DepthOfFieldParams& params, uint32_t width, uint32_t height)
+		{
+			if (!EnsureDepthOfFieldProgram()) return false;
+
+			const ResourceSlot* color = Lookup(colorTexture, ResourceKind::Texture);
+			const ResourceSlot* depth = Lookup(depthTexture, ResourceKind::DepthTexture);
+			if (!color || !depth || !color->glName || !depth->glName) return false;
+			if (!width || !height) return false;
+
+			// Restore the per-draw state the next ApplyState()/Draw() relies on.
+			GLint previousProgram = 0;
+			glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
+			GLint previousViewport[4] = {0, 0, 0, 0};
+			glGetIntegerv(GL_VIEWPORT, previousViewport);
+			GLboolean depthMask = GL_TRUE;
+			glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+			const GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST);
+			const GLboolean blend = glIsEnabled(GL_BLEND);
+			const GLboolean cull = glIsEnabled(GL_CULL_FACE);
+			const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+
+			glDisable(GL_DEPTH_TEST);
+			glDepthMask(GL_FALSE);
+			glDisable(GL_BLEND);
+			glDisable(GL_CULL_FACE);
+			glDisable(GL_SCISSOR_TEST);
+			glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+			glViewport(0, 0, (GLsizei)width, (GLsizei)height);
+
+			glUseProgram(m_dofProgram);
+
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, color->glName);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glActiveTexture(GL_TEXTURE1);
+			glBindTexture(GL_TEXTURE_2D, depth->glName);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+			glUniform1i(m_dofSceneTexture, 0);
+			glUniform1i(m_dofDepthTexture, 1);
+			glUniform2f(m_dofTexelSize, 1.0f / (float)width, 1.0f / (float)height);
+			glUniform1f(m_dofNearZ, params.nearZ);
+			glUniform1f(m_dofFarZ, params.farZ);
+			glUniform1f(m_dofFocusDistance, params.focusDistance);
+			glUniform1f(m_dofFocusRange, params.focusRange);
+			glUniform1f(m_dofBlurRadius, params.blurRadius);
+
+			glBindVertexArray(0);
+			glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+			glUseProgram((GLuint)previousProgram);
+			glActiveTexture(GL_TEXTURE1);
+			glBindTexture(GL_TEXTURE_2D, 0);
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, 0);
+			glBindVertexArray(0);
+
+			glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
+			glDepthMask(depthMask);
+			if (depthTest) glEnable(GL_DEPTH_TEST);
+			if (blend) glEnable(GL_BLEND);
+			if (cull) glEnable(GL_CULL_FACE);
+			if (scissor) glEnable(GL_SCISSOR_TEST);
+			return true;
 		}
 
 		void GLESRenderBackend::SetViewport(int32_t x, int32_t y, uint32_t width, uint32_t height)
@@ -1112,6 +1405,63 @@ void main()
 				IdentityMatrix(texMatrix);
 			glUniformMatrix4fv(m_uTexMatrix, 1, GL_FALSE, texMatrix);
 
+			// Texcoord generation mode (D3DTSS_TEXCOORDINDEX high word) per stage.
+			const uint32_t numTex = (state.fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT;
+			const float stage0Params[4] = {
+				(float)((ss.texCoordIndex >> 16) & 0xFFFFu),
+				(ss.texTransformFlags & D3DTTFF_PROJECTED) ? 1.0f : 0.0f,
+				hasTransform ? 1.0f : 0.0f,
+				(numTex >= 1) ? 1.0f : 0.0f};
+			glUniform4fv(m_uStage0Params, 1, stage0Params);
+
+			// Texture stage 1 (the GL backend applies the first two stages).
+			const RenderState::TextureStage& ss1 = state.stages[1];
+			const RenderState::SamplerStage& sampler1 = state.samplers[1];
+			const ResourceSlot* texture1 = Lookup(state.textures[1], ResourceKind::Texture);
+			const bool stage1Disabled = (ss1.colorOp == D3DTOP_DISABLE && ss1.alphaOp == D3DTOP_DISABLE);
+			const bool useTexture1 = texture1 && texture1->glName && !stage1Disabled;
+			float texMatrix1[16];
+			const bool hasTransform1 = (ss1.texTransformFlags & ~D3DTTFF_PROJECTED) != D3DTTFF_DISABLE;
+			if (hasTransform1)
+				std::memcpy(texMatrix1, state.textureMatrices[1], sizeof(texMatrix1));
+			else
+				IdentityMatrix(texMatrix1);
+			glUniformMatrix4fv(m_uTexMatrix1, 1, GL_FALSE, texMatrix1);
+			const float stage1Params[4] = {
+				(float)((ss1.texCoordIndex >> 16) & 0xFFFFu),
+				(ss1.texTransformFlags & D3DTTFF_PROJECTED) ? 1.0f : 0.0f,
+				hasTransform1 ? 1.0f : 0.0f,
+				(numTex >= 2) ? 1.0f : 0.0f};
+			glUniform4fv(m_uStage1Params, 1, stage1Params);
+			const float stage1ColorOp[4] = {(float)ss1.colorOp, (float)ss1.colorArg1, (float)ss1.colorArg2,
+											(float)ss1.alphaOp};
+			const float stage1AlphaOp[4] = {(float)ss1.alphaArg1, (float)ss1.alphaArg2, 0.0f, 0.0f};
+			glUniform4fv(m_uStage1ColorOp, 1, stage1ColorOp);
+			glUniform4fv(m_uStage1AlphaOp, 1, stage1AlphaOp);
+			glUniform1i(m_uUseTexture1, useTexture1 ? 1 : 0);
+			if (useTexture1)
+			{
+				glActiveTexture(GL_TEXTURE1);
+				glBindTexture(GL_TEXTURE_2D, texture1->glName);
+				glUniform1i(m_uTexture1, 1);
+				const GLint wrapS = (sampler1.addressU == D3DTADDRESS_CLAMP || sampler1.addressU == D3DTADDRESS_BORDER)
+										? GL_CLAMP_TO_EDGE : GL_REPEAT;
+				const GLint wrapT = (sampler1.addressV == D3DTADDRESS_CLAMP || sampler1.addressV == D3DTADDRESS_BORDER)
+										? GL_CLAMP_TO_EDGE : GL_REPEAT;
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapS);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+								(sampler1.magFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR);
+				if (state.textureHasMips[1])
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+									(sampler1.minFilter == D3DTEXF_POINT) ? GL_NEAREST_MIPMAP_NEAREST
+																		  : GL_LINEAR_MIPMAP_LINEAR);
+				else
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+									(sampler1.minFilter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR);
+				glActiveTexture(GL_TEXTURE0);
+			}
+
 			// Fixed-function lighting, mirroring GLRenderBackend::ApplyFixedFunctionLighting:
 			// enabled only when lighting is on, the draw carries normals and the position is
 			// not pre-transformed; colours are clamped; light positions and directions are
@@ -1317,6 +1667,19 @@ void main()
 			{
 				glDisableVertexAttribArray(2);
 				glVertexAttrib2f(2, 0.0f, 0.0f);
+			}
+
+			// Second texture coordinate set (stage 1).
+			if (numTex >= 2)
+			{
+				glEnableVertexAttribArray(4);
+				glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, (GLsizei)stride,
+									  (const void*)(offset + 8));
+			}
+			else
+			{
+				glDisableVertexAttribArray(4);
+				glVertexAttrib2f(4, 0.0f, 0.0f);
 			}
 
 			glUniform1i(m_uHasColor, hasColor ? 1 : 0);

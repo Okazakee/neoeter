@@ -11,9 +11,9 @@
 //
 // Scope: the fixed-function subset the headless golden and E06 scenes
 // exercise (vertex colour, fixed-function lighting from lights/material,
-// texture stage 0 modulate/select, alpha test, linear fog, depth, cull,
-// viewport, clear). Multi-stage combine, texgen and depth-of-field are not
-// implemented yet; see docs/gles-backend.md in the fork for the gap list.
+// two texture stages with the GL backend's combine/texgen semantics, alpha
+// test, linear/exp fog, depth, cull, viewport, clear) plus the depth-of-field
+// post-process pass (ES 3.00 port of the desktop GL DOF shader).
 
 #include <Neoeter/Platform/RenderBackend.h>
 
@@ -83,6 +83,7 @@ namespace eterbase
 				void EnsureFramebuffer();
 				void EnsureCaps() const;
 				bool EnsureProgram();
+				bool EnsureDepthOfFieldProgram();
 				void BindTextureStage(uint32_t stage, const RenderState& state);
 
 				std::vector<ResourceSlot> m_resources;
@@ -141,7 +142,27 @@ namespace eterbase
 				int m_uNormalMat0 = -1;
 				int m_uNormalMat1 = -1;
 				int m_uNormalMat2 = -1;
-		};
+				// Texture stage 1 and per-stage texcoord generation.
+				int m_uTexMatrix1 = -1;
+				int m_uStage0Params = -1;
+				int m_uStage1Params = -1;
+				int m_uTexture1 = -1;
+				int m_uUseTexture1 = -1;
+				int m_uStage1ColorOp = -1;
+				int m_uStage1AlphaOp = -1;
+
+				// Depth-of-field post-process program (mirrors GLRenderBackend's DOF pass).
+				uint32_t m_dofProgram = 0;
+				bool m_dofProgramTried = false;
+				int m_dofSceneTexture = -1;
+				int m_dofDepthTexture = -1;
+				int m_dofTexelSize = -1;
+				int m_dofNearZ = -1;
+				int m_dofFarZ = -1;
+				int m_dofFocusDistance = -1;
+				int m_dofFocusRange = -1;
+				int m_dofBlurRadius = -1;
+			};
 
 	} // namespace gles
 } // namespace eterbase
