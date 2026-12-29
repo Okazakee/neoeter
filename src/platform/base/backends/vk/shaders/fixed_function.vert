@@ -21,7 +21,7 @@ layout(set = 0, binding = 0, std140) uniform Frame
 	vec4 uFogColor;
 	vec4 uFogParams; // x start, y end, z density, w mode (0 off, 1 linear, 2 exp, 3 exp2)
 	vec4 uFlags;     // x hasColor, y hasTexCoord, z useTexture, w alphaTest
-	vec4 uAlpha;     // x alphaFunc, y alphaRef
+	vec4 uAlpha;     // x alphaFunc, y alphaRef, z range fog (RANGEFOGENABLE)
 	vec4 uColorOp;   // x colorOp, y colorArg1, z colorArg2, w alphaOp
 	vec4 uAlphaOp;   // x alphaArg1, y alphaArg2
 	vec4 uLightFlags;    // x lighting enabled, y specular enabled
@@ -154,8 +154,9 @@ void main()
 	vTexCoord1 = StageTexCoord(aTexCoord1, frame.uStage1AlphaOp.z, frame.uStage1Params, frame.uTexMatrix1,
 							   viewPos, eyeNormal);
 
-	// GL fixed-function fog uses the eye-space depth as the fog coordinate.
-	vFogCoord = -viewPos.z;
+	// GL fixed-function fog uses the eye-space depth as the fog coordinate;
+	// D3D9 RANGEFOGENABLE (vertex fog) switches to the eye-space distance.
+	vFogCoord = (frame.uAlpha.z > 0.5) ? length(viewPos.xyz) : -viewPos.z;
 	// Point lists and polygon-point fill rasterize with an explicit size; the
 	// vertex shader must write it (unwritten PointSize is undefined).
 	gl_PointSize = 1.0;

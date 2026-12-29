@@ -137,6 +137,15 @@ struct RenderState
 		uint32_t alphaFunc;
 		uint32_t cullMode;
 		uint32_t fillMode;
+		// D3DRS_SCISSORTESTENABLE / SetScissorRect: x, y, width, height in
+		// the same target convention as the viewport (bottom-left origin for
+		// GL/GLES and for the Vulkan offscreen target; the Vulkan presenting
+		// path converts to its top-down framebuffer rows). Backends clamp the
+		// rect to the target (negative / oversized rects are valid input).
+		bool scissorTest;
+		int32_t scissor[4];
+		// D3DRS_COLORWRITEENABLE: bit 0 R, 1 G, 2 B, 3 A (D3DCOLORWRITEENABLE_*).
+		uint32_t colorWriteEnable;
 		bool fogEnable;
 		uint32_t fogColor;
 		uint32_t fogVertexMode;
@@ -144,6 +153,9 @@ struct RenderState
 		float fogStart;
 		float fogEnd;
 		float fogDensity;
+		// D3DRS_RANGEFOGENABLE: with vertex fog (FOGTABLEMODE == NONE) the fog
+		// distance is the eye-space radial distance (length) instead of |z|;
+		// table fog ignores it, as in D3D9.
 		bool rangeFogEnable;
 		uint32_t textureFactor;
 		uint32_t lighting;

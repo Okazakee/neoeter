@@ -2570,6 +2570,275 @@ namespace
 		return ok;
 	}
 
+	// ---------------------------------------------------------------------------
+	// P1-4 G4.3: Clear rect semantics, RangeFog, scissor, COLORWRITEENABLE,
+	// offset/clipped viewport, alpha threshold, near/far clip, stencil limits
+	// ---------------------------------------------------------------------------
+
+	// D3D9 Clear with RectCount=1 and a rect: the façade ignores Count/pRects
+	// and the target clears completely (documented exception; no client passes
+	// rects). Pin that the clear covers the whole target.
+	void SceneClearRect(Renderer& renderer)
+	{
+		Ortho(renderer);
+		RECT rect = {40, 30, 120, 90};
+		renderer.Device()->Clear(1, &rect, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER,
+								 D3DCOLOR_ARGB(255, 200, 60, 30), 1.0f, 0);
+	}
+
+	bool VerifyClearRect(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "clear_rect/outside_rect", 5, 5, 200, 60, 30, 255, 2);
+		ok &= ProbePixelBytes(image, "clear_rect/inside_rect", 80, 60, 200, 60, 30, 255, 2);
+		ok &= ProbePixelBytes(image, "clear_rect/corner", 155, 115, 200, 60, 30, 255, 2);
+		return ok;
+	}
+
+	// D3DRS_RANGEFOGENABLE: with vertex fog the fog distance is the eye-space
+	// radial distance (left quad) instead of |z| (right quad). Both quads sit
+	// at mirrored x so a z-only fog would render them identically; the range
+	// quad must be foggier toward its outer edge.
+	void SceneFogRange(Renderer& renderer)
+	{
+		Perspective(renderer, 0.0f, 0.0f, 3.0f);
+		STATEMANAGER.SetRenderState(D3DRS_FOGENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_FOGCOLOR, D3DCOLOR_ARGB(255, 235, 240, 255));
+		STATEMANAGER.SetRenderState(D3DRS_FOGVERTEXMODE, D3DFOG_LINEAR);
+		STATEMANAGER.SetRenderState(D3DRS_FOGSTART, FloatBits(kFogStart));
+		STATEMANAGER.SetRenderState(D3DRS_FOGEND, FloatBits(kFogEnd));
+		const uint32_t c = D3DCOLOR_ARGB(255, 30, 50, 160);
+
+		STATEMANAGER.SetRenderState(D3DRS_RANGEFOGENABLE, TRUE);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2, {
+			{-4.2f, -2.2f, -3.0f, c, 0.0f, 0.0f}, {-0.4f, -2.2f, -3.0f, c, 0.0f, 0.0f},
+			{-0.4f,  2.2f, -3.0f, c, 0.0f, 0.0f}, {-4.2f, -2.2f, -3.0f, c, 0.0f, 0.0f},
+			{-0.4f,  2.2f, -3.0f, c, 0.0f, 0.0f}, {-4.2f,  2.2f, -3.0f, c, 0.0f, 0.0f},
+		});
+		STATEMANAGER.SetRenderState(D3DRS_RANGEFOGENABLE, FALSE);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2, {
+			{0.4f, -2.2f, -3.0f, c, 0.0f, 0.0f}, {4.2f, -2.2f, -3.0f, c, 0.0f, 0.0f},
+			{4.2f,  2.2f, -3.0f, c, 0.0f, 0.0f}, {0.4f, -2.2f, -3.0f, c, 0.0f, 0.0f},
+			{4.2f,  2.2f, -3.0f, c, 0.0f, 0.0f}, {0.4f,  2.2f, -3.0f, c, 0.0f, 0.0f},
+		});
+	}
+
+	bool VerifyFogRange(const render::Image& image)
+	{
+		bool ok = true;
+		bool most = false;
+		// Look for the outer-left (range) and outer-right (z) quad pixels on the
+		// middle row and require the range side to be foggier (brighter).
+		int leftMax = 0, rightMax = 0;
+		for (int x = 0; x < kWidth / 2; ++x)
+			for (int y = 40; y < 80; ++y)
+			{
+				const uint8_t* p = &image.rgba[((size_t)y * image.width + x) * 4];
+				if (p[2] > 120) // quad-ish blue channel
+					leftMax = std::max(leftMax, (int)p[0]);
+			}
+		for (int x = kWidth / 2; x < kWidth; ++x)
+			for (int y = 40; y < 80; ++y)
+			{
+				const uint8_t* p = &image.rgba[((size_t)y * image.width + x) * 4];
+				if (p[2] > 120)
+					rightMax = std::max(rightMax, (int)p[0]);
+			}
+		std::printf("[info] fog_range outer red: range=%d z=%d\n", leftMax, rightMax);
+		most = leftMax >= rightMax + 10;
+		ok &= most;
+		return ok;
+	}
+
+	// D3DRS_SCISSORTESTENABLE + SetScissorRect: the full-screen quad is clipped
+	// to the scissor rect; a second draw after disabling scissor is unclipped.
+	void SceneScissorRect(Renderer& renderer)
+	{
+		Ortho(renderer);
+		RECT rect = {20, 30, 80, 70}; // x0=20, y0=30, x1=80, y1=70
+		TEST_ASSERT(renderer.Device()->SetScissorRect(&rect) == S_OK);
+		STATEMANAGER.SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(0.0f, 0.0f, 160.0f, 120.0f, -0.5f, D3DCOLOR_ARGB(255, 220, 180, 40)));
+		STATEMANAGER.SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(100.0f, 90.0f, 150.0f, 115.0f, -0.5f, D3DCOLOR_ARGB(255, 60, 200, 220)));
+	}
+
+	bool VerifyScissorRect(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "scissor/inside", 50, 50, 220, 180, 40, 255, 2);
+		ok &= ProbePixelBytes(image, "scissor/left_out", 10, 50, 16, 24, 32, 255, 3);
+		ok &= ProbePixelBytes(image, "scissor/top_out", 50, 10, 16, 24, 32, 255, 3);
+		ok &= ProbePixelBytes(image, "scissor/right_out", 100, 50, 16, 24, 32, 255, 3);
+		ok &= ProbePixelBytes(image, "scissor/bottom_out", 50, 100, 16, 24, 32, 255, 3);
+		ok &= ProbePixelBytes(image, "scissor/after_restore", 120, 104, 60, 200, 220, 255, 2);
+		return ok;
+	}
+
+	// D3DRS_COLORWRITEENABLE: channel mask per draw (R=1,G=2,B=4,A=8).
+	void SceneColorWriteMask(Renderer& renderer)
+	{
+		Ortho(renderer);
+		renderer.Device()->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_ARGB(255, 0, 0, 0), 1.0f, 0);
+		STATEMANAGER.SetRenderState(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(10.0f, 10.0f, 70.0f, 50.0f, -0.5f, D3DCOLOR_ARGB(255, 200, 120, 40)));
+		STATEMANAGER.SetRenderState(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(90.0f, 10.0f, 150.0f, 50.0f, -0.5f, D3DCOLOR_ARGB(255, 90, 240, 200)));
+		STATEMANAGER.SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(10.0f, 70.0f, 70.0f, 110.0f, -0.5f, D3DCOLOR_ARGB(255, 40, 60, 80)));
+	}
+
+	bool VerifyColorWriteMask(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "colorwrite/gb_only", 40, 30, 0, 120, 40, 255, 2);
+		ok &= ProbePixelBytes(image, "colorwrite/red_only", 120, 30, 90, 0, 0, 255, 2);
+		ok &= ProbePixelBytes(image, "colorwrite/restored", 40, 90, 40, 60, 80, 255, 2);
+		return ok;
+	}
+
+	// Asymmetric offset viewport (G4.3/F5): the seam follows GL's bottom-left
+	// viewport convention on every backend, so D3DVIEWPORT9 y=10, height=40
+	// covers buffer rows 10..49 (image rows 70..109 top-down).
+	void SceneViewportOffset(Renderer& renderer)
+	{
+		Ortho(renderer);
+		D3DVIEWPORT9 viewport = {0, 10, 160, 40, 0.0f, 1.0f};
+		TEST_ASSERT(renderer.Device()->SetViewport(&viewport) == S_OK);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(0.0f, 0.0f, 160.0f, 120.0f, -0.5f, D3DCOLOR_ARGB(255, 210, 90, 150)));
+	}
+
+	bool VerifyViewportOffset(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "viewport_offset/inside", 80, 85, 210, 90, 150, 255, 3);
+		ok &= ProbePixelBytes(image, "viewport_offset/above", 80, 69, 16, 24, 32, 255, 3);
+		ok &= ProbePixelBytes(image, "viewport_offset/below", 80, 112, 16, 24, 32, 255, 3);
+		return ok;
+	}
+
+	// Edge viewport: a rect that extends past the target is clipped to the
+	// framebuffer; no negative offset is expressible in D3DVIEWPORT9 (DWORD).
+	void SceneViewportClip(Renderer& renderer)
+	{
+		Ortho(renderer);
+		D3DVIEWPORT9 viewport = {70, 60, 90, 60, 0.0f, 1.0f};
+		TEST_ASSERT(renderer.Device()->SetViewport(&viewport) == S_OK);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(0.0f, 0.0f, 90.0f, 60.0f, -0.5f, D3DCOLOR_ARGB(255, 70, 190, 100)));
+		renderer.FullViewport();
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(20.0f, 60.0f, 60.0f, 110.0f, -0.5f, D3DCOLOR_ARGB(255, 220, 120, 40)));
+	}
+
+	bool VerifyViewportClip(const render::Image& image)
+	{
+		bool ok = true;
+		// Viewport rows 60..119 (bottom-up) are image rows 0..59; columns
+		// 70..159 are clipped at the 160-pixel target edge.
+		ok &= ProbePixelBytes(image, "viewport_clip/clipped_col", 100, 30, 70, 190, 100, 255, 3);
+		ok &= ProbePixelBytes(image, "viewport_clip/left_out", 30, 30, 16, 24, 32, 255, 3);
+		ok &= ProbePixelBytes(image, "viewport_clip/restored", 40, 85, 220, 120, 40, 255, 3);
+		ok &= ProbePixelBytes(image, "viewport_clip/right_out", 150, 90, 16, 24, 32, 255, 3);
+		return ok;
+	}
+
+	// Alpha test quantisation boundary: texture alpha 128 against ARGREF 128
+	// (EQUAL passes, GREATER fails) and 129 (EQUAL fails).
+	void SceneAlphaRefEqual(Renderer& renderer)
+	{
+		Ortho(renderer);
+		std::vector<uint32_t> pixels(16, D3DCOLOR_ARGB(128, 200, 50, 50));
+		LPDIRECT3DTEXTURE9 texture = CreateTexture(renderer.Device(), 4, 4, pixels);
+		TEST_ASSERT(texture != nullptr);
+		BindTexture(texture);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
+
+		STATEMANAGER.SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_EQUAL);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHAREF, 128);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(10.0f, 10.0f, 50.0f, 50.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		STATEMANAGER.SetRenderState(D3DRS_ALPHAREF, 129);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(60.0f, 10.0f, 100.0f, 50.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		STATEMANAGER.SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATER);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHAREF, 128);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(110.0f, 10.0f, 150.0f, 50.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		STATEMANAGER.SetRenderState(D3DRS_ALPHAREF, 127);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  TexturedQuad(110.0f, 60.0f, 150.0f, 100.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
+		STATEMANAGER.SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+		UnbindTexture(texture);
+	}
+
+	bool VerifyAlphaRefEqual(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "alpha_ref/equal_128_passes", 30, 30, 200, 50, 50, 128, 3);
+		ok &= ProbePixelBytes(image, "alpha_ref/equal_129_fails", 80, 30, 16, 24, 32, 255, 3);
+		ok &= ProbePixelBytes(image, "alpha_ref/greater_128_fails", 130, 30, 16, 24, 32, 255, 3);
+		ok &= ProbePixelBytes(image, "alpha_ref/greater_127_passes", 130, 80, 200, 50, 50, 128, 3);
+		return ok;
+	}
+
+	// Near/far clip: a quad crossing the near plane is clipped there, a quad
+	// beyond the far plane is discarded.
+	void SceneClipNearFar(Renderer& renderer)
+	{
+		Perspective(renderer, 0.0f, 0.0f, 3.0f); // near 0.5, far 100
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, TRUE);
+		// Near-crossing triangle: z=2.6 (0.4 from the eye, before the near
+		// plane) to z=0.0 (3.0 from the eye, visible).
+		renderer.Draw(D3DPT_TRIANGLELIST, 1, {
+			{-2.0f, -2.0f, 2.6f, D3DCOLOR_ARGB(255, 240, 80, 80), 0.0f, 0.0f},
+			{ 2.0f, -2.0f, 2.6f, D3DCOLOR_ARGB(255, 240, 80, 80), 0.0f, 0.0f},
+			{ 0.0f,  2.0f, 0.0f, D3DCOLOR_ARGB(255, 240, 80, 80), 0.0f, 0.0f},
+		});
+		// Far quad: 123 units from the eye, past the far plane (100).
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(-40.0f, -40.0f, 40.0f, 40.0f, -120.0f, D3DCOLOR_ARGB(255, 60, 200, 90)));
+	}
+
+	bool VerifyClipNearFar(const render::Image& image)
+	{
+		bool ok = true;
+		const int nearPixels = CountPixelsNear(image, 0, 0, kWidth, kHeight, 240, 80, 80, 24);
+		const int farPixels = CountPixelsNear(image, 0, 0, kWidth, kHeight, 60, 200, 90, 24);
+		std::printf("[info] clip_nearfar near_pixels=%d far_pixels=%d\n", nearPixels, farPixels);
+		ok &= nearPixels > 500;
+		ok &= farPixels == 0;
+		return ok;
+	}
+
+	// Stencil test state is outside the seam and no backend has stencil
+	// storage: D3DRS_STENCILENABLE with STENCILFUNC NEVER must not discard the
+	// draw (documented exception pinned so a future stencil seam turns it red).
+	void SceneStencilIgnored(Renderer& renderer)
+	{
+		Ortho(renderer);
+		STATEMANAGER.SetRenderState(D3DRS_STENCILENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_STENCILFUNC, D3DCMP_NEVER);
+		STATEMANAGER.SetRenderState(D3DRS_STENCILREF, 1);
+		STATEMANAGER.SetRenderState(D3DRS_STENCILMASK, 0xFF);
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(30.0f, 30.0f, 130.0f, 90.0f, -0.5f, D3DCOLOR_ARGB(255, 120, 200, 90)));
+		STATEMANAGER.SetRenderState(D3DRS_STENCILENABLE, FALSE);
+	}
+
+	bool VerifyStencilIgnored(const render::Image& image)
+	{
+		bool ok = true;
+		ok &= ProbePixelBytes(image, "stencil/ignored_draw_present", 80, 60, 120, 200, 90, 255, 3);
+		return ok;
+	}
+
 	struct Scene
 	{
 			const char* name;
@@ -2633,6 +2902,15 @@ namespace
 		{"fill_point", SceneFillPoint, VerifyFillPoint, "GLES"},
 		{"point_list", ScenePointList, VerifyPointList},
 		{"line_list", SceneLineList, VerifyLineList},
+		{"clear_rect", SceneClearRect, VerifyClearRect},
+		{"fog_range", SceneFogRange, VerifyFogRange},
+		{"scissor_rect", SceneScissorRect, VerifyScissorRect},
+		{"colorwrite_mask", SceneColorWriteMask, VerifyColorWriteMask},
+		{"viewport_offset", SceneViewportOffset, VerifyViewportOffset},
+		{"viewport_clip", SceneViewportClip, VerifyViewportClip},
+		{"alpha_ref_equal", SceneAlphaRefEqual, VerifyAlphaRefEqual},
+		{"clip_nearfar", SceneClipNearFar, VerifyClipNearFar},
+		{"stencil_ignored", SceneStencilIgnored, VerifyStencilIgnored},
 	};
 
 	// ---------------------------------------------------------------------------

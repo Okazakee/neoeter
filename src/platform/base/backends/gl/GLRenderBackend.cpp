@@ -13,8 +13,10 @@
 #include <Neoeter/Platform/GLCompat.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #ifndef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
 #define GL_COMPRESSED_RGB_S3TC_DXT1_EXT 0x83F0
@@ -480,6 +482,73 @@ void main()
 			};
 
 			TLightCache gs_lightCache = {};
+
+			// G4.3 range fog: D3D9 RANGEFOGENABLE (vertex fog) uses the eye-space
+			// radial distance as the fog coordinate, which GL's fixed-function
+			// pipeline only gets through GL_FOG_COORD + a per-vertex fog array.
+			std::vector<float> gs_fogCoords;
+
+			bool RangeFogActive(const RenderState& state)
+			{
+				return state.fogEnable && state.rangeFogEnable &&
+					   state.fogTableMode == D3DFOG_NONE &&
+					   (state.fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW;
+			}
+
+			// Fills gs_fogCoords with length(view * world * position) for every
+			// vertex the draw can reference and binds it as the fog coordinate
+			// array. No-op when range fog is not active.
+			void SetupRangeFogVertexArray(const DrawCall& call, const RenderState& state)
+			{
+				if (!RangeFogActive(state)) return;
+				const uint8_t* vb = static_cast<const uint8_t*>(call.vertexData);
+				if (!vb || !call.stride) return;
+				size_t count = 0;
+				if (call.indexData)
+				{
+					uint32_t maxIndex = 0;
+					if (call.index32)
+					{
+						const uint32_t* indices = static_cast<const uint32_t*>(call.indexData);
+						for (uint32_t i = 0; i < call.indexCount; ++i)
+							maxIndex = std::max(maxIndex, indices[i]);
+					}
+					else
+					{
+						const uint16_t* indices = static_cast<const uint16_t*>(call.indexData);
+						for (uint32_t i = 0; i < call.indexCount; ++i)
+							maxIndex = std::max(maxIndex, (uint32_t)indices[i]);
+					}
+					count = (size_t)maxIndex + 1;
+				}
+				else
+				{
+					count = (size_t)call.startVertex + call.vertexCount;
+				}
+				if (count == 0) return;
+				// Eye-space modelview = view * world (column-major, like GL).
+				float mv[16];
+				for (int c = 0; c < 4; ++c)
+					for (int r = 0; r < 4; ++r)
+					{
+						float sum = 0.0f;
+						for (int k = 0; k < 4; ++k)
+							sum += state.view[k * 4 + r] * state.world[c * 4 + k];
+						mv[c * 4 + r] = sum;
+					}
+				gs_fogCoords.resize(count);
+				for (size_t i = 0; i < count; ++i)
+				{
+					const float* p = reinterpret_cast<const float*>(vb + i * call.stride);
+					const float x = p[0], y = p[1], z = p[2];
+					const float ex = mv[0] * x + mv[4] * y + mv[8] * z + mv[12];
+					const float ey = mv[1] * x + mv[5] * y + mv[9] * z + mv[13];
+					const float ez = mv[2] * x + mv[6] * y + mv[10] * z + mv[14];
+					gs_fogCoords[i] = std::sqrt(ex * ex + ey * ey + ez * ez);
+				}
+				glEnableClientState(0x8457 /* GL_FOG_COORD_ARRAY */);
+				glFogCoordPointer(GL_FLOAT, 0, gs_fogCoords.data());
+			}
 
 			bool IsCachedLightState(const RenderState& state)
 			{
@@ -1730,6 +1799,12 @@ void main()
 				(fogMode != D3DFOG_LINEAR || state.fogEnd > state.fogStart))
 			{
 				glEnable(GL_FOG);
+				// D3D9 RANGEFOGENABLE applies to vertex fog only: the fog
+				// coordinate is the eye-space distance (per-vertex array set
+				// up in Draw) instead of the fragment depth.
+				const bool rangeFog = state.rangeFogEnable && state.fogTableMode == D3DFOG_NONE;
+				glFogi(0x8450 /* GL_FOG_COORD_SRC */, rangeFog ? 0x8451 /* GL_FOG_COORD */
+															  : 0x8452 /* GL_FRAGMENT_DEPTH */);
 				const GLfloat fogColor[4] = {
 					((state.fogColor >> 16) & 0xFF) / 255.0f,
 					((state.fogColor >> 8) & 0xFF) / 255.0f,
@@ -1774,6 +1849,25 @@ void main()
 				glFrontFace(flipY ? GL_CCW : GL_CW);
 				glCullFace((state.cullMode == D3DCULL_CW) ? GL_FRONT : GL_BACK);
 			}
+
+			// 6b. Scissor (D3DRS_SCISSORTESTENABLE + SetScissorRect)
+			if (state.scissorTest)
+			{
+				glEnable(GL_SCISSOR_TEST);
+				glScissor((GLint)state.scissor[0], (GLint)state.scissor[1],
+						  (GLsizei)(state.scissor[2] > 0 ? state.scissor[2] : 0),
+						  (GLsizei)(state.scissor[3] > 0 ? state.scissor[3] : 0));
+			}
+			else
+			{
+				glDisable(GL_SCISSOR_TEST);
+			}
+
+			// 6c. Colour write mask (D3DRS_COLORWRITEENABLE)
+			glColorMask((state.colorWriteEnable & 1u) ? GL_TRUE : GL_FALSE,
+						(state.colorWriteEnable & 2u) ? GL_TRUE : GL_FALSE,
+						(state.colorWriteEnable & 4u) ? GL_TRUE : GL_FALSE,
+						(state.colorWriteEnable & 8u) ? GL_TRUE : GL_FALSE);
 
 			// 7. Fill Mode
 			if (state.fillMode == D3DFILL_WIREFRAME)
@@ -2019,10 +2113,19 @@ void main()
 			{
 				ApplyState(state);
 				if (!writeAlpha)
-					glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+				{
+					// Glow pass: destination alpha stays untouched (GL
+					// glColorMask) while the state's RGB write mask applies.
+					glColorMask((state.colorWriteEnable & 1u) ? GL_TRUE : GL_FALSE,
+								(state.colorWriteEnable & 2u) ? GL_TRUE : GL_FALSE,
+								(state.colorWriteEnable & 4u) ? GL_TRUE : GL_FALSE, GL_FALSE);
+				}
 
 				const BYTE* vbData = static_cast<const BYTE*>(call.vertexData);
 				SetupVertexArrays(vbData, call.stride, call.fvf, call.primaryColor);
+				const bool rangeFog = RangeFogActive(state);
+				if (rangeFog)
+					SetupRangeFogVertexArray(call, state);
 
 				const GLenum mode = ToGLPrimitive((D3DPRIMITIVETYPE)call.primitiveType);
 				if (call.indexData)
@@ -2036,9 +2139,8 @@ void main()
 				}
 
 				TeardownVertexArrays(call.fvf);
-
-				if (!writeAlpha)
-					glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+				if (rangeFog)
+					glDisableClientState(0x8457 /* GL_FOG_COORD_ARRAY */);
 			};
 
 			const ResourceSlot* sphereMap = Lookup(call.state.textures[1], ResourceKind::Texture);

@@ -506,6 +506,7 @@ namespace eterbase
 					uint32_t targetFormat; // 0 = offscreen colour format, 1 = swapchain format
 					uint32_t flipWinding;  // 1 when the projection y is mirrored (render-target flip)
 					uint32_t alphaWrite;   // 0 when a glow pass masks the destination alpha (GL glColorMask)
+					uint32_t colorWriteMask; // D3DRS_COLORWRITEENABLE bits (R=1,G=2,B=4,A=8)
 					uint32_t stride;
 					uint32_t colorOffset;
 					uint32_t texOffset;
@@ -518,12 +519,12 @@ namespace eterbase
 					{
 						return std::tie(blendEnable, srcBlend, dstBlend, depthEnable, depthWrite, depthFunc,
 										cullMode, fillMode, topology, hasColor, hasTexCoord, hasTexCoord1, hasNormal, posRHW,
-										targetFormat, flipWinding, alphaWrite, stride, colorOffset, texOffset,
+										targetFormat, flipWinding, alphaWrite, colorWriteMask, stride, colorOffset, texOffset,
 										texOffset1, normalOffset, colorFormat, hasDepth) <
 							   std::tie(o.blendEnable, o.srcBlend, o.dstBlend, o.depthEnable, o.depthWrite,
 										o.depthFunc, o.cullMode, o.fillMode, o.topology, o.hasColor, o.hasTexCoord,
 										o.hasTexCoord1, o.hasNormal, o.posRHW, o.targetFormat, o.flipWinding,
-										o.alphaWrite, o.stride, o.colorOffset, o.texOffset, o.texOffset1,
+										o.alphaWrite, o.colorWriteMask, o.stride, o.colorOffset, o.texOffset, o.texOffset1,
 										o.normalOffset, o.colorFormat, o.hasDepth);
 					}
 					};
@@ -2075,8 +2076,11 @@ namespace eterbase
 					blendAttachment.srcAlphaBlendFactor = ToVkBlend(key.srcBlend);
 					blendAttachment.dstAlphaBlendFactor = ToVkBlend(key.dstBlend);
 					blendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
-					blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-												 VK_COLOR_COMPONENT_B_BIT | (key.alphaWrite ? VK_COLOR_COMPONENT_A_BIT : 0u);
+					blendAttachment.colorWriteMask =
+						((key.colorWriteMask & 1u) ? VK_COLOR_COMPONENT_R_BIT : 0u) |
+						((key.colorWriteMask & 2u) ? VK_COLOR_COMPONENT_G_BIT : 0u) |
+						((key.colorWriteMask & 4u) ? VK_COLOR_COMPONENT_B_BIT : 0u) |
+						((key.colorWriteMask & 8u) ? VK_COLOR_COMPONENT_A_BIT : 0u);
 
 					VkPipelineColorBlendStateCreateInfo colorBlend{};
 					colorBlend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
@@ -3549,6 +3553,8 @@ namespace eterbase
 			frame.flags[3] = state.alphaTestEnable ? 1.0f : 0.0f;
 			frame.alpha[0] = (float)state.alphaFunc;
 			frame.alpha[1] = state.alphaRef / 255.0f;
+			// D3D9 RANGEFOGENABLE applies to vertex fog only.
+			frame.alpha[2] = (state.rangeFogEnable && state.fogTableMode == D3DFOG_NONE) ? 1.0f : 0.0f;
 			frame.colorOp[0] = (float)ss.colorOp;
 			frame.colorOp[1] = (float)ss.colorArg1;
 			frame.colorOp[2] = (float)ss.colorArg2;
@@ -3728,6 +3734,9 @@ namespace eterbase
 			key.colorFormat = (uint32_t)m_impl->curColorFormat;
 			key.hasDepth = m_impl->curHasDepth ? 1 : 0;
 			key.alphaWrite = writeAlpha ? 1 : 0;
+			key.colorWriteMask = state.colorWriteEnable & 0xFu;
+			if (!writeAlpha)
+				key.colorWriteMask &= ~8u; // glow pass keeps destination alpha
 
 			uint32_t colorOffset = 0;
 			uint32_t texOffset = 0;
@@ -3815,17 +3824,55 @@ namespace eterbase
 			// backends. The swapchain image is presented top-down, so the
 			// presenting path flips the fill with a negative-height viewport (same
 			// framebuffer rectangle) and no projection flip is applied to it.
+			// The swapchain image is presented top-down: the negative-height
+			// viewport maps NDC y=+1 to the row that GL calls row vpY+vpH,
+			// i.e. top-down row curHeight - vpY - vpH, so an offset viewport
+			// lands on the same pixels headless and presented.
 			VkViewport viewport{};
 			viewport.x = (float)m_impl->vpX;
-			viewport.y = m_impl->curOnSwapchain ? (float)(m_impl->vpY + m_impl->vpH) : (float)m_impl->vpY;
+			viewport.y = m_impl->curOnSwapchain ? ((float)m_impl->curHeight - (float)m_impl->vpY)
+												: (float)m_impl->vpY;
 			viewport.width = (float)m_impl->vpW;
 			viewport.height = m_impl->curOnSwapchain ? -(float)m_impl->vpH : (float)m_impl->vpH;
 			viewport.minDepth = 0.0f;
 			viewport.maxDepth = 1.0f;
 			vkCmdSetViewport(cmd, 0, 1, &viewport);
+
+			// Scissor: D3D9 always clips to the viewport; D3DRS_SCISSORTESTENABLE
+			// with SetScissorRect intersects it further (G4.3). Rect coordinates
+			// use the viewport convention (bottom-up rows); the presenting target
+			// converts to its top-down rows. The rect is clamped to the target
+			// because Vulkan requires a non-negative scissor inside the render
+			// area while D3D9 accepts negative / oversized rects.
+			const int32_t targetW = (int32_t)m_impl->curWidth;
+			const int32_t targetH = (int32_t)m_impl->curHeight;
+			int32_t rx = m_impl->vpX;
+			int32_t ry = m_impl->vpY;
+			int32_t rw = (int32_t)m_impl->vpW;
+			int32_t rh = (int32_t)m_impl->vpH;
+			if (state.scissorTest)
+			{
+				const int32_t sx = state.scissor[0];
+				const int32_t sy = state.scissor[1];
+				const int32_t sw = state.scissor[2] > 0 ? state.scissor[2] : 0;
+				const int32_t sh = state.scissor[3] > 0 ? state.scissor[3] : 0;
+				const int32_t x0 = std::max(rx, sx);
+				const int32_t y0 = std::max(ry, sy);
+				const int32_t x1 = std::min(rx + rw, sx + sw);
+				const int32_t y1 = std::min(ry + rh, sy + sh);
+				rx = x0;
+				ry = y0;
+				rw = std::max(0, x1 - x0);
+				rh = std::max(0, y1 - y0);
+			}
+			rx = std::min(std::max(rx, 0), targetW);
+			ry = std::min(std::max(ry, 0), targetH);
+			rw = std::min(std::max(rw, 0), targetW - rx);
+			rh = std::min(std::max(rh, 0), targetH - ry);
+			const int32_t scissorY = m_impl->curOnSwapchain ? (targetH - (ry + rh)) : ry;
 			VkRect2D scissor{};
-			scissor.offset = {m_impl->vpX, m_impl->vpY};
-			scissor.extent = {m_impl->vpW, m_impl->vpH};
+			scissor.offset = {rx, scissorY};
+			scissor.extent = {(uint32_t)rw, (uint32_t)rh};
 			vkCmdSetScissor(cmd, 0, 1, &scissor);
 
 			const VkDeviceSize offset = vboOffset;

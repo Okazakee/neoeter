@@ -290,7 +290,8 @@ IDirect3DDevice9::IDirect3DDevice9()
 	  m_zEnable(false), m_zWriteEnable(true), m_zFunc(D3DCMP_LESSEQUAL),
 	  m_alphaBlendEnable(false), m_alphaTestEnable(false),
 	  m_alphaRef(0), m_alphaFunc(D3DCMP_ALWAYS),
-	  m_cullMode(D3DCULL_CCW), m_fillMode(D3DFILL_SOLID)
+	  m_cullMode(D3DCULL_CCW), m_fillMode(D3DFILL_SOLID),
+	  m_scissorTest(false), m_scissorRect{0, 0, 0, 0}, m_colorWriteEnable(0xF)
 {
 	std::memset(&m_viewport, 0, sizeof(m_viewport));
 	m_viewport.MaxZ = 1.0f;
@@ -459,6 +460,12 @@ void IDirect3DDevice9::FillRenderState(RenderState& state) const
 	state.alphaFunc = m_alphaFunc;
 	state.cullMode = m_cullMode;
 	state.fillMode = m_fillMode;
+	state.scissorTest = m_scissorTest;
+	state.scissor[0] = (int32_t)m_scissorRect.left;
+	state.scissor[1] = (int32_t)m_scissorRect.top;
+	state.scissor[2] = (int32_t)(m_scissorRect.right - m_scissorRect.left);
+	state.scissor[3] = (int32_t)(m_scissorRect.bottom - m_scissorRect.top);
+	state.colorWriteEnable = m_colorWriteEnable;
 	state.fogEnable = m_fogEnable;
 	state.fogColor = m_fogColor;
 	state.fogVertexMode = m_fogVertexMode;
@@ -656,6 +663,12 @@ HRESULT IDirect3DDevice9::SetRenderState(D3DRENDERSTATETYPE State, DWORD Value)
 		case D3DRS_FILLMODE:
 			m_fillMode = Value;
 			break;
+		case D3DRS_SCISSORTESTENABLE:
+			m_scissorTest = (Value != 0);
+			break;
+		case D3DRS_COLORWRITEENABLE:
+			m_colorWriteEnable = Value & 0xFu;
+			break;
 		case D3DRS_TEXTUREFACTOR:
 			m_textureFactor = Value;
 			break;
@@ -738,6 +751,12 @@ HRESULT IDirect3DDevice9::GetRenderState(D3DRENDERSTATETYPE State, DWORD* pValue
 			break;
 		case D3DRS_FILLMODE:
 			*pValue = m_fillMode;
+			break;
+		case D3DRS_SCISSORTESTENABLE:
+			*pValue = m_scissorTest ? 1 : 0;
+			break;
+		case D3DRS_COLORWRITEENABLE:
+			*pValue = m_colorWriteEnable;
 			break;
 		case D3DRS_TEXTUREFACTOR:
 			*pValue = m_textureFactor;

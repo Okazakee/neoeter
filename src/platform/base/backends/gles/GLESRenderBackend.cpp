@@ -257,6 +257,9 @@ uniform vec4 uStage1Params; // x tci mode, y projected, z transform active, w ve
 // state; light positions and directions arrive in eye space.
 uniform bool uLighting;
 uniform bool uSpecularEnable;
+// D3DRS_RANGEFOGENABLE (vertex fog): the fog coordinate is the eye-space
+// distance instead of the eye-space depth.
+uniform bool uFogRange;
 uniform vec4 uGlobalAmbient;
 uniform vec4 uMatAmbient;
 uniform vec4 uMatDiffuse;
@@ -378,8 +381,9 @@ void main()
 	vTexCoord = StageTexCoord(aTexCoord, uStage0Params.w, uStage0Params, uTexMatrix, viewPos, eyeNormal);
 	vTexCoord1 = StageTexCoord(aTexCoord1, uStage1Params.w, uStage1Params, uTexMatrix1, viewPos, eyeNormal);
 
-	// GL fixed-function fog uses the eye-space depth as the fog coordinate.
-	vFogCoord = -viewPos.z;
+	// GL fixed-function fog uses the eye-space depth as the fog coordinate;
+	// D3D9 RANGEFOGENABLE (vertex fog) switches to the eye-space distance.
+	vFogCoord = uFogRange ? length(viewPos.xyz) : -viewPos.z;
 	// Point lists and polygon-point fill rasterize with an explicit size; the
 	// vertex shader must write it (unwritten gl_PointSize is undefined).
 	gl_PointSize = 1.0;
@@ -727,6 +731,7 @@ void main()
 			m_uHasColor = glGetUniformLocation(program, "uHasColor");
 			m_uHasTexCoord = glGetUniformLocation(program, "uHasTexCoord");
 			m_uFogEnable = glGetUniformLocation(program, "uFogEnable");
+			m_uFogRange = glGetUniformLocation(program, "uFogRange");
 			m_uFogMode = glGetUniformLocation(program, "uFogMode");
 			m_uFogStart = glGetUniformLocation(program, "uFogStart");
 			m_uFogEnd = glGetUniformLocation(program, "uFogEnd");
@@ -1476,6 +1481,24 @@ void main()
 				glCullFace((state.cullMode == D3DCULL_CW) ? GL_FRONT : GL_BACK);
 			}
 
+			// Scissor (D3DRS_SCISSORTESTENABLE + SetScissorRect) and colour write
+			// mask (D3DRS_COLORWRITEENABLE): same target convention as GL.
+			if (state.scissorTest)
+			{
+				glEnable(GL_SCISSOR_TEST);
+				glScissor((GLint)state.scissor[0], (GLint)state.scissor[1],
+						  (GLsizei)(state.scissor[2] > 0 ? state.scissor[2] : 0),
+						  (GLsizei)(state.scissor[3] > 0 ? state.scissor[3] : 0));
+			}
+			else
+			{
+				glDisable(GL_SCISSOR_TEST);
+			}
+			glColorMask((state.colorWriteEnable & 1u) ? GL_TRUE : GL_FALSE,
+						(state.colorWriteEnable & 2u) ? GL_TRUE : GL_FALSE,
+						(state.colorWriteEnable & 4u) ? GL_TRUE : GL_FALSE,
+						(state.colorWriteEnable & 8u) ? GL_TRUE : GL_FALSE);
+
 			// Fill mode. OpenGL ES has no polygon mode: the state is accepted by
 			// the D3D9 façade but cannot be applied, so say so once instead of
 			// silently drawing solid (documented API exception; caps
@@ -1498,6 +1521,8 @@ void main()
 			const bool fogEnable = state.fogEnable && isPerspective && fogMode != D3DFOG_NONE &&
 								   (fogMode != D3DFOG_LINEAR || state.fogEnd > state.fogStart);
 			glUniform1i(m_uFogEnable, fogEnable ? 1 : 0);
+			// D3D9 RANGEFOGENABLE: vertex fog uses the eye-space distance.
+			glUniform1i(m_uFogRange, (state.rangeFogEnable && state.fogTableMode == D3DFOG_NONE) ? 1 : 0);
 			if (fogEnable)
 			{
 				const int mode = (fogMode == D3DFOG_LINEAR) ? 0 : (fogMode == D3DFOG_EXP) ? 1 : 2;
@@ -1755,7 +1780,13 @@ void main()
 			if (!EnsureProgram()) return;
 			ApplyState(state);
 			if (!writeAlpha)
-				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+			{
+				// Glow pass: destination alpha stays untouched while the
+				// state's RGB write mask applies.
+				glColorMask((state.colorWriteEnable & 1u) ? GL_TRUE : GL_FALSE,
+							(state.colorWriteEnable & 2u) ? GL_TRUE : GL_FALSE,
+							(state.colorWriteEnable & 4u) ? GL_TRUE : GL_FALSE, GL_FALSE);
+			}
 
 			const DWORD fvf = call.fvf;
 			const uint32_t stride = call.stride;

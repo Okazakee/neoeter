@@ -118,6 +118,7 @@ namespace eterbase
 				int m_uHasColor = -1;
 				int m_uHasTexCoord = -1;
 				int m_uFogEnable = -1;
+				int m_uFogRange = -1;
 				int m_uFogMode = -1;
 				int m_uFogStart = -1;
 				int m_uFogEnd = -1;

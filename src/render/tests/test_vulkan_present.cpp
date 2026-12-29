@@ -294,7 +294,39 @@ int main(int argc, char** argv)
 		STATEMANAGER.EndScene();
 		backend.Present();
 
-		std::printf("[PASS] presented 3 frames through the Vulkan swapchain (centre=0x%08x)\n", centre);
+		// Frame 4 (P1-4 G4.3): asymmetric offset viewport on the presented
+		// target. The viewport rect is bottom-referenced like GL, so
+		// D3DVIEWPORT9 y=10 height=40 fills buffer rows 10..49 in the bottom-up
+		// readback, the same contract as the headless offscreen target.
+		ResetState(renderer, width, height);
+		STATEMANAGER.BeginScene();
+		renderer.Device()->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, kBackground, 1.0f, 0);
+		D3DVIEWPORT9 offsetViewport = {0, 10, (DWORD)width, 40, 0.0f, 1.0f};
+		renderer.Device()->SetViewport(&offsetViewport);
+		renderer.DrawQuad(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height),
+						  D3DCOLOR_ARGB(255, 210, 90, 150));
+		STATEMANAGER.EndScene();
+		std::vector<uint32_t> vpPixels(static_cast<size_t>(width) * height);
+		if (!backend.Readback(0, 0, static_cast<uint32_t>(width), static_cast<uint32_t>(height),
+							  vpPixels.data()))
+		{
+			std::printf("[FAIL] Readback for the offset viewport failed\n");
+			return 1;
+		}
+		backend.Present();
+		const uint32_t inside = vpPixels[static_cast<size_t>(height > 30 ? 30 : height / 2) * width + width / 2];
+		const uint32_t below = vpPixels[static_cast<size_t>(height > 5 ? 5 : 0) * width + width / 2];
+		const uint32_t above = vpPixels[static_cast<size_t>(height > 60 ? 60 : height - 1) * width + width / 2];
+		if (((inside >> 16) & 0xFF) != 210 || ((below >> 16) & 0xFF) != 0x10 ||
+			((above >> 16) & 0xFF) != 0x10)
+		{
+			std::printf("[FAIL] offset viewport pixels: inside=0x%08x below=0x%08x above=0x%08x\n",
+						inside, below, above);
+			return 1;
+		}
+		renderer.Device()->SetViewport(nullptr);
+
+		std::printf("[PASS] presented 4 frames through the Vulkan swapchain (centre=0x%08x)\n", centre);
 	}
 
 	if (options.holdSeconds > 0 || options.visible)
