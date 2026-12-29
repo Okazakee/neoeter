@@ -1,10 +1,14 @@
 #version 450
 // Fixed-function emulation fragment shader (Vulkan backend).
-// Same combine/alpha-test/fog logic as the GLES backend's fragment shader.
+// Same combine/alpha-test/fog logic as the GLES backend's fragment shader:
+// the two texture stages are chained like the GL backend's GL_COMBINE texture
+// environment, with the GL backend's operand semantics (D3DTA_COMPLEMENT,
+// D3DTA_ALPHAREPLICATE, D3DTA_SPECULAR/TEMP/CONSTANT aliases).
 
 layout(location = 0) in vec4 vColor;
 layout(location = 1) in vec2 vTexCoord;
 layout(location = 2) in float vFogCoord;
+layout(location = 3) in vec2 vTexCoord1;
 
 layout(set = 0, binding = 0, std140) uniform Frame
 {
@@ -37,33 +41,81 @@ layout(set = 0, binding = 0, std140) uniform Frame
 	vec4 uNormalMat0;    // inverse-transpose modelview, columns
 	vec4 uNormalMat1;
 	vec4 uNormalMat2;
+	mat4 uTexMatrix1;    // stage 1 texture transform
+	vec4 uStage0Params;  // x tci mode, y projected, z texture transform active, w vertex texcoords present
+	vec4 uStage1Params;  // x tci mode, y projected, z texture transform active, w stage 1 texture bound
+	vec4 uStage1ColorOp; // x colorOp, y colorArg1, z colorArg2, w alphaOp
+	vec4 uStage1AlphaOp; // x alphaArg1, y alphaArg2, z vertex texcoords present, w reserved
 } frame;
 
 layout(set = 0, binding = 1) uniform sampler2D uTexture;
+layout(set = 1, binding = 0) uniform sampler2D uTexture1;
 
 layout(location = 0) out vec4 fragColor;
 
-vec4 ArgValue(int arg, vec4 texel, vec4 current)
+// Source selection for a D3DTA_* argument, matching GLRenderBackend::ToGLStageSource.
+vec4 ArgSource(int arg, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
 {
 	int sel = arg & 0x0F;
-	if (sel == 2) return texel;        // D3DTA_TEXTURE
-	if (sel == 0) return vColor;       // D3DTA_DIFFUSE
-	if (sel == 1) return current;      // D3DTA_CURRENT
-	if (sel == 3) return frame.uTexFactor; // D3DTA_TFACTOR
+	if (sel == 2) return texel;            // D3DTA_TEXTURE
+	if (sel == 0) return primary;          // D3DTA_DIFFUSE
+	if (sel == 4) return primary;          // D3DTA_SPECULAR (GL: primary colour)
+	if (sel == 1) return current;          // D3DTA_CURRENT
+	if (sel == 5) return current;          // D3DTA_TEMP (GL: previous)
+	if (sel == 3) return tfactor;          // D3DTA_TFACTOR
+	if (sel == 6) return tfactor;          // D3DTA_CONSTANT (GL: constant colour)
 	return texel;
 }
 
-vec4 Combine(int op, int arg1, int arg2, vec4 texel, vec4 current)
+// RGB operand (GL: SRC_ALPHA for ALPHAREPLICATE, ONE_MINUS_SRC_COLOR for COMPLEMENT).
+vec3 ColorOperand(int arg, vec4 s)
 {
-	vec4 s1 = ArgValue(arg1, texel, current);
-	vec4 s2 = ArgValue(arg2, texel, current);
-	if (op == 2) return s1;                              // SELECTARG1
-	if (op == 3) return s2;                              // SELECTARG2
-	if (op == 5) return clamp(s1 * s2 * 2.0, 0.0, 1.0);  // MODULATE2X
-	if (op == 7) return clamp(s1 + s2, 0.0, 1.0);        // ADD
-	if (op == 8) return clamp(s1 + s2 - 0.5, 0.0, 1.0);  // ADDSIGNED
-	if (op == 10) return clamp(s1 - s2, 0.0, 1.0);       // SUBTRACT
-	return clamp(s1 * s2, 0.0, 1.0);                     // MODULATE / default
+	if ((arg & 0x20) != 0) return vec3(s.a);
+	if ((arg & 0x10) != 0) return vec3(1.0) - s.rgb;
+	return s.rgb;
+}
+
+// Alpha operand (GL: ONE_MINUS_SRC_ALPHA for COMPLEMENT).
+float AlphaOperand(int arg, vec4 s)
+{
+	if ((arg & 0x10) != 0) return 1.0 - s.a;
+	return s.a;
+}
+
+vec3 CombineColor(int op, int arg1, int arg2, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
+{
+	vec4 s0v = ArgSource(arg1, texel, current, primary, tfactor);
+	vec4 s1v = ArgSource(arg2, texel, current, primary, tfactor);
+	vec3 s0 = ColorOperand(arg1, s0v);
+	vec3 s1 = ColorOperand(arg2, s1v);
+	if (op == 1) return current.rgb;                       // D3DTOP_DISABLE: previous passes through
+	if (op == 2) return s0;                                // D3DTOP_SELECTARG1
+	if (op == 3) return s1;                                // D3DTOP_SELECTARG2
+	if (op == 5) return s0 * s1 * 2.0;                     // D3DTOP_MODULATE2X
+	if (op == 6) return s0 * s1 * 4.0;                     // D3DTOP_MODULATE4X
+	if (op == 7) return s0 + s1;                           // D3DTOP_ADD
+	if (op == 8) return s0 + s1 - 0.5;                     // D3DTOP_ADDSIGNED
+	if (op == 10) return s0 - s1;                          // D3DTOP_SUBTRACT
+	// GL_INTERPOLATE computes SRC0 * SRC2 + SRC1 * (1 - SRC2), with SRC2 = the
+	// alpha of texture / previous / constant colour.
+	if (op == 13) return s0 * texel.a + s1 * (1.0 - texel.a);
+	if (op == 14) return s0 * tfactor.a + s1 * (1.0 - tfactor.a);
+	if (op == 16) return s0 * current.a + s1 * (1.0 - current.a);
+	// MODULATE*_ADDCOLOR / ADDALPHA variants: GL adds the second argument to current.
+	if (op == 18 || op == 19 || op == 20 || op == 21) return current.rgb + s1;
+	return s0 * s1;                                        // D3DTOP_MODULATE / default
+}
+
+float CombineAlpha(int op, int arg1, int arg2, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
+{
+	float s0 = AlphaOperand(arg1, ArgSource(arg1, texel, current, primary, tfactor));
+	float s1 = AlphaOperand(arg2, ArgSource(arg2, texel, current, primary, tfactor));
+	if (op == 1) return current.a;                         // D3DTOP_DISABLE
+	if (op == 2) return s0;                                // D3DTOP_SELECTARG1
+	if (op == 3) return s1;                                // D3DTOP_SELECTARG2
+	if (op == 7 || op == 8) return s0 + s1;                // GL: both ADD and ADDSIGNED use GL_ADD
+	if (op == 10) return s0 - s1;                          // D3DTOP_SUBTRACT
+	return s0 * s1;                                        // D3DTOP_MODULATE / default
 }
 
 bool AlphaPass(float a, int func, float ref)
@@ -80,16 +132,30 @@ bool AlphaPass(float a, int func, float ref)
 
 void main()
 {
-	vec4 color;
+	vec4 color = vColor;
+
+	// Stage 0. A disabled stage (both ops DISABLE) or a missing texture leaves
+	// the incoming colour untouched, like GL's disabled texture unit.
 	if (frame.uFlags.z > 0.5)
 	{
 		vec4 texel = texture(uTexture, vTexCoord);
-		color.rgb = Combine(int(frame.uColorOp.x), int(frame.uColorOp.y), int(frame.uColorOp.z), texel, vColor).rgb;
-		color.a = Combine(int(frame.uColorOp.w), int(frame.uAlphaOp.x), int(frame.uAlphaOp.y), texel, vColor).a;
+		color.rgb = clamp(CombineColor(int(frame.uColorOp.x), int(frame.uColorOp.y), int(frame.uColorOp.z),
+									   texel, vColor, vColor, frame.uTexFactor), 0.0, 1.0);
+		color.a = clamp(CombineAlpha(int(frame.uColorOp.w), int(frame.uAlphaOp.x), int(frame.uAlphaOp.y),
+									 texel, vColor, vColor, frame.uTexFactor), 0.0, 1.0);
 	}
-	else
+
+	// Stage 1, chained on the stage 0 result (GL_PREVIOUS).
+	if (frame.uStage1Params.w > 0.5)
 	{
-		color = vColor;
+		vec4 texel = texture(uTexture1, vTexCoord1);
+		vec4 previous = color;
+		color.rgb = clamp(CombineColor(int(frame.uStage1ColorOp.x), int(frame.uStage1ColorOp.y),
+									   int(frame.uStage1ColorOp.z), texel, previous, vColor,
+									   frame.uTexFactor), 0.0, 1.0);
+		color.a = clamp(CombineAlpha(int(frame.uStage1ColorOp.w), int(frame.uStage1AlphaOp.x),
+									 int(frame.uStage1AlphaOp.y), texel, previous, vColor,
+									 frame.uTexFactor), 0.0, 1.0);
 	}
 
 	if (frame.uFlags.w > 0.5 && !AlphaPass(color.a, int(frame.uAlpha.x), frame.uAlpha.y))

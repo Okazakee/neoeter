@@ -289,8 +289,15 @@ namespace eterbase
 					float normalMat0[4];    // inverse-transpose modelview, columns
 					float normalMat1[4];
 					float normalMat2[4];
+					// Stage 1 (second texture stage) and per-stage texture
+					// coordinate generation, mirroring GLRenderBackend::ApplyState.
+					float texMatrix1[16];
+					float stage0Params[4];  // x tci mode, y projected, z transform active, w vertex texcoords
+					float stage1Params[4];  // x tci mode, y projected, z transform active, w stage 1 bound
+					float stage1ColorOp[4]; // x colorOp, y colorArg1, z colorArg2, w alphaOp
+				float stage1AlphaOp[4]; // x alphaArg1, y alphaArg2, z vertex texcoords present
 			};
-			static_assert(sizeof(FrameData) == 1440, "FrameData must match the std140 block");
+			static_assert(sizeof(FrameData) == 1568, "FrameData must match the std140 block");
 			inline float ClampColorL(float v)
 			{
 				// NaN must not reach the fixed-function UBO (E07-RF2).
@@ -476,6 +483,7 @@ namespace eterbase
 					uint32_t topology;
 					uint32_t hasColor;
 					uint32_t hasTexCoord;
+					uint32_t hasTexCoord1;
 					uint32_t hasNormal;
 					uint32_t posRHW;
 					uint32_t targetFormat; // 0 = offscreen colour format, 1 = swapchain format
@@ -484,10 +492,11 @@ namespace eterbase
 					bool operator<(const PipelineKey& o) const
 					{
 						return std::tie(blendEnable, srcBlend, dstBlend, depthEnable, depthWrite, depthFunc,
-										cullMode, topology, hasColor, hasTexCoord, hasNormal, posRHW, targetFormat, flipWinding) <
+										cullMode, topology, hasColor, hasTexCoord, hasTexCoord1, hasNormal, posRHW,
+										targetFormat, flipWinding) <
 							   std::tie(o.blendEnable, o.srcBlend, o.dstBlend, o.depthEnable, o.depthWrite,
-										o.depthFunc, o.cullMode, o.topology, o.hasColor, o.hasTexCoord, o.hasNormal, o.posRHW,
-										o.targetFormat, o.flipWinding);
+										o.depthFunc, o.cullMode, o.topology, o.hasColor, o.hasTexCoord,
+										o.hasTexCoord1, o.hasNormal, o.posRHW, o.targetFormat, o.flipWinding);
 					}
 			};
 
@@ -612,11 +621,15 @@ namespace eterbase
 
 				// Pipelines and descriptors.
 				VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+				// Set 1 holds the stage 1 texture only, so the two texture
+				// dimensions do not multiply the descriptor set cache.
+				VkDescriptorSetLayout setLayout1 = VK_NULL_HANDLE;
 				VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
 				VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
 				std::map<PipelineKey, VkPipeline> pipelines;
 				std::map<uint32_t, VkSampler> samplers;
 				std::map<uint64_t, VkDescriptorSet> textureSets;
+				std::map<uint64_t, VkDescriptorSet> textureSets1;
 				VkShaderModule vertModule = VK_NULL_HANDLE;
 				VkShaderModule fragModule = VK_NULL_HANDLE;
 
@@ -1209,8 +1222,42 @@ namespace eterbase
 					return set;
 				}
 
+				VkDescriptorSet GetTextureSet1(uint32_t slotIndex, uint32_t generation,
+											   const TextureResource& texture, VkSampler sampler)
+				{
+					const uint32_t samplerKey = (uint32_t)(uintptr_t)sampler & 0xFFFFu;
+					const uint64_t key = ((uint64_t)slotIndex << 48) | ((uint64_t)generation << 32) | samplerKey;
+					auto it = textureSets1.find(key);
+					if (it != textureSets1.end()) return it->second;
+
+					VkDescriptorSetAllocateInfo alloc{};
+					alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+					alloc.descriptorPool = descriptorPool;
+					alloc.descriptorSetCount = 1;
+					alloc.pSetLayouts = &setLayout1;
+					VkDescriptorSet set = VK_NULL_HANDLE;
+					if (vkAllocateDescriptorSets(device, &alloc, &set) != VK_SUCCESS)
+						return VK_NULL_HANDLE;
+
+					VkDescriptorImageInfo imageInfo{};
+					imageInfo.sampler = sampler;
+					imageInfo.imageView = texture.view;
+					imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+					VkWriteDescriptorSet write{};
+					write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+					write.dstSet = set;
+					write.dstBinding = 0;
+					write.descriptorCount = 1;
+					write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+					write.pImageInfo = &imageInfo;
+					vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+					textureSets1[key] = set;
+					return set;
+				}
+
 				VkPipeline GetPipeline(const PipelineKey& key, uint32_t stride, uint32_t colorOffset,
-									   uint32_t texOffset, uint32_t normalOffset)
+									   uint32_t texOffset, uint32_t texOffset1, uint32_t normalOffset)
 				{
 					auto it = pipelines.find(key);
 					if (it != pipelines.end()) return it->second;
@@ -1230,12 +1277,12 @@ namespace eterbase
 					binding.stride = stride;
 					binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-					// All four locations declared by the vertex shader are always described:
+					// All five locations declared by the vertex shader are always described:
 					// Vulkan validation requires every input location in the shader module to
 					// exist in the pipeline vertex input (VUID-VkGraphicsPipelineCreateInfo-
 					// Input-07904). Attributes the FVF does not carry fall back to offset 0 and
 					// the shader ignores them through the state flags.
-					VkVertexInputAttributeDescription attributes[4]{};
+					VkVertexInputAttributeDescription attributes[5]{};
 					uint32_t attributeCount = 0;
 					attributes[attributeCount].location = 0;
 					attributes[attributeCount].binding = 0;
@@ -1256,6 +1303,11 @@ namespace eterbase
 					attributes[attributeCount].binding = 0;
 					attributes[attributeCount].format = VK_FORMAT_R32G32B32_SFLOAT;
 					attributes[attributeCount].offset = key.hasNormal ? normalOffset : 0;
+					++attributeCount;
+					attributes[attributeCount].location = 4;
+					attributes[attributeCount].binding = 0;
+					attributes[attributeCount].format = VK_FORMAT_R32G32_SFLOAT;
+					attributes[attributeCount].offset = key.hasTexCoord1 ? texOffset1 : 0;
 					++attributeCount;
 
 					VkPipelineVertexInputStateCreateInfo vertexInput{};
@@ -1507,6 +1559,26 @@ namespace eterbase
 					pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
 					pipelineLayoutInfo.setLayoutCount = 1;
 					pipelineLayoutInfo.pSetLayouts = &setLayout;
+
+					// Stage 1 texture set: one combined image sampler.
+					VkDescriptorSetLayoutBinding binding1{};
+					binding1.binding = 0;
+					binding1.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+					binding1.descriptorCount = 1;
+					binding1.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+					VkDescriptorSetLayoutCreateInfo layoutInfo1{};
+					layoutInfo1.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+					layoutInfo1.bindingCount = 1;
+					layoutInfo1.pBindings = &binding1;
+					if (vkCreateDescriptorSetLayout(device, &layoutInfo1, nullptr, &setLayout1) != VK_SUCCESS)
+					{
+						deviceFailed = true;
+						return false;
+					}
+
+					const VkDescriptorSetLayout layouts[2] = {setLayout, setLayout1};
+					pipelineLayoutInfo.setLayoutCount = 2;
+					pipelineLayoutInfo.pSetLayouts = layouts;
 					if (vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout) != VK_SUCCESS)
 					{
 						deviceFailed = true;
@@ -1517,10 +1589,10 @@ namespace eterbase
 					poolSizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 					poolSizes[0].descriptorCount = 1024;
 					poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-					poolSizes[1].descriptorCount = 1024;
+					poolSizes[1].descriptorCount = 2048;
 					VkDescriptorPoolCreateInfo descriptorPoolInfo{};
 					descriptorPoolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-					descriptorPoolInfo.maxSets = 1024;
+					descriptorPoolInfo.maxSets = 2048;
 					descriptorPoolInfo.poolSizeCount = 2;
 					descriptorPoolInfo.pPoolSizes = poolSizes;
 					if (vkCreateDescriptorPool(device, &descriptorPoolInfo, nullptr, &descriptorPool) != VK_SUCCESS)
@@ -1768,6 +1840,7 @@ namespace eterbase
 						if (descriptorPool) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
 						if (pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
 						if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
+						if (setLayout1) vkDestroyDescriptorSetLayout(device, setLayout1, nullptr);
 						if (commandPool) vkDestroyCommandPool(device, commandPool, nullptr);
 						vkDestroyDevice(device, nullptr);
 						device = VK_NULL_HANDLE;
@@ -2389,6 +2462,39 @@ namespace eterbase
 			frame.alphaOp[0] = (float)ss.alphaArg1;
 			frame.alphaOp[1] = (float)ss.alphaArg2;
 
+			// Texture stage 1 (the GL backend applies the first two stages).
+			const RenderState::TextureStage& ss1 = state.stages[1];
+			const RenderState::SamplerStage& sampler1 = state.samplers[1];
+			const bool hasTransform1 = (ss1.texTransformFlags & ~D3DTTFF_PROJECTED) != D3DTTFF_DISABLE;
+			if (hasTransform1)
+				std::memcpy(frame.texMatrix1, state.textureMatrices[1], sizeof(frame.texMatrix1));
+			else
+			{
+				std::memset(frame.texMatrix1, 0, sizeof(frame.texMatrix1));
+				frame.texMatrix1[0] = frame.texMatrix1[5] = frame.texMatrix1[10] = frame.texMatrix1[15] = 1.0f;
+			}
+			const bool hasTexCoord1 = numTex >= 2;
+			const ResourceSlot* texture1 = m_impl->Lookup(state.textures[1], ResourceKind::Texture);
+			const bool stage1Disabled = (ss1.colorOp == D3DTOP_DISABLE && ss1.alphaOp == D3DTOP_DISABLE);
+			const bool useTexture1 = texture1 && texture1->texture.image && !stage1Disabled;
+			// Texcoord generation mode (D3DTSS_TEXCOORDINDEX high word) per stage.
+			frame.stage0Params[0] = (float)((ss.texCoordIndex >> 16) & 0xFFFFu);
+			frame.stage0Params[1] = (ss.texTransformFlags & D3DTTFF_PROJECTED) ? 1.0f : 0.0f;
+			frame.stage0Params[2] = hasTransform ? 1.0f : 0.0f;
+			frame.stage0Params[3] = hasTexCoord ? 1.0f : 0.0f;
+			frame.stage1Params[0] = (float)((ss1.texCoordIndex >> 16) & 0xFFFFu);
+			frame.stage1Params[1] = (ss1.texTransformFlags & D3DTTFF_PROJECTED) ? 1.0f : 0.0f;
+			frame.stage1Params[2] = hasTransform1 ? 1.0f : 0.0f;
+			frame.stage1Params[3] = useTexture1 ? 1.0f : 0.0f;
+			frame.stage1ColorOp[0] = (float)ss1.colorOp;
+			frame.stage1ColorOp[1] = (float)ss1.colorArg1;
+			frame.stage1ColorOp[2] = (float)ss1.colorArg2;
+			frame.stage1ColorOp[3] = (float)ss1.alphaOp;
+			frame.stage1AlphaOp[0] = (float)ss1.alphaArg1;
+			frame.stage1AlphaOp[1] = (float)ss1.alphaArg2;
+			frame.stage1AlphaOp[2] = hasTexCoord1 ? 1.0f : 0.0f;
+			frame.stage1AlphaOp[3] = 0.0f;
+
 			// Fixed-function lighting, mirroring GLRenderBackend::ApplyFixedFunctionLighting:
 			// enabled only when lighting is on and the draw carries normals; colours are
 			// clamped; light positions and directions are converted by the view matrix
@@ -2511,12 +2617,14 @@ namespace eterbase
 			key.topology = (uint32_t)ToVkTopology((D3DPRIMITIVETYPE)call.primitiveType);
 			key.hasColor = hasColor ? 1 : 0;
 			key.hasTexCoord = hasTexCoord ? 1 : 0;
+			key.hasTexCoord1 = hasTexCoord1 ? 1 : 0;
 			key.hasNormal = (fvf & D3DFVF_NORMAL) ? 1 : 0;
 			key.posRHW = (posType == D3DFVF_XYZRHW) ? 1 : 0;
 			key.targetFormat = m_impl->presenting ? 1 : 0;
 
 			uint32_t colorOffset = 0;
 			uint32_t texOffset = 0;
+			uint32_t texOffset1 = 0;
 			uint32_t normalOffset = 0;
 			{
 				size_t offset = (posType == D3DFVF_XYZRHW) ? 16 : 12;
@@ -2525,9 +2633,10 @@ namespace eterbase
 				if (hasColor) { colorOffset = (uint32_t)offset; offset += 4; }
 				if (fvf & D3DFVF_SPECULAR) offset += 4;
 				texOffset = (uint32_t)offset;
+				texOffset1 = (uint32_t)offset + 8;
 			}
 
-			VkPipeline pipeline = m_impl->GetPipeline(key, stride, colorOffset, texOffset, normalOffset);
+			VkPipeline pipeline = m_impl->GetPipeline(key, stride, colorOffset, texOffset, texOffset1, normalOffset);
 			if (!pipeline) return;
 
 			// Texture descriptor set.
@@ -2547,11 +2656,29 @@ namespace eterbase
 			}
 			if (!set) return;
 
+			// Stage 1 texture descriptor set (set 1).
+			VkDescriptorSet set1 = VK_NULL_HANDLE;
+			if (useTexture1)
+			{
+				VkSampler vkSampler1 = m_impl->GetSampler(sampler1.addressU, sampler1.addressV,
+														  sampler1.magFilter, sampler1.minFilter);
+				set1 = m_impl->GetTextureSet1(state.textures[1].id, state.textures[1].generation,
+											  texture1->texture, vkSampler1);
+			}
+			else
+			{
+				VkSampler vkSampler1 = m_impl->GetSampler(D3DTADDRESS_CLAMP, D3DTADDRESS_CLAMP, D3DTEXF_POINT,
+														  D3DTEXF_POINT);
+				set1 = m_impl->GetTextureSet1(0xFFFFFFFEu, 0, m_impl->dummyTexture.texture, vkSampler1);
+			}
+			if (!set1) return;
+
 			VkCommandBuffer cmd = m_impl->cmd;
 			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 
 			const uint32_t dynamicOffset = uboSlot * m_impl->uboStride;
-			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->pipelineLayout, 0, 1, &set, 1,
+			const VkDescriptorSet sets[2] = {set, set1};
+			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->pipelineLayout, 0, 2, sets, 1,
 									&dynamicOffset);
 
 			// Positive-height viewport: the offscreen framebuffer is rendered
