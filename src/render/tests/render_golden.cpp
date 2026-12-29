@@ -1307,6 +1307,47 @@ namespace
 					  TexturedQuad(left, top, right, bottom, -0.5f,
 								   D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
 	}
+
+	double RegionHorizontalContrast(const render::Image& image, int x0, int y0, int width, int height)
+	{
+		double sum = 0.0;
+		long count = 0;
+		for (int y = y0; y < y0 + height && y < image.height; ++y)
+		{
+			for (int x = x0; x + 1 < x0 + width && x + 1 < image.width; ++x)
+			{
+				const uint8_t* a = &image.rgba[((size_t)y * image.width + x) * 4];
+				const uint8_t* b = a + 4;
+				sum += std::abs((int)a[0] - (int)b[0]) + std::abs((int)a[1] - (int)b[1]) +
+					   std::abs((int)a[2] - (int)b[2]);
+				count += 3;
+			}
+		}
+		return count > 0 ? sum / (double)count : 0.0;
+	}
+
+	int RegionChannelSpread(const render::Image& image, int x0, int y0, int width, int height)
+	{
+		int lo[3] = {255, 255, 255};
+		int hi[3] = {0, 0, 0};
+		for (int y = y0; y < y0 + height && y < image.height; ++y)
+		{
+			for (int x = x0; x < x0 + width && x < image.width; ++x)
+			{
+				const uint8_t* p = &image.rgba[((size_t)y * image.width + x) * 4];
+				for (int c = 0; c < 3; ++c)
+				{
+					lo[c] = std::min(lo[c], (int)p[c]);
+					hi[c] = std::max(hi[c], (int)p[c]);
+				}
+			}
+		}
+		int spread = 0;
+		for (int c = 0; c < 3; ++c)
+			spread = std::max(spread, hi[c] - lo[c]);
+		return spread;
+	}
+
 	void DrainRendererErrors()
 	{
 #if !defined(OPENMT2_RENDERER_VK)
@@ -1513,6 +1554,195 @@ namespace
 		return ok;
 	}
 
+	// G2.2: depth of field over a perspective scene: the near focus plane stays
+	// sharp, the far background is blurred by the 12-tap disc, HUD stays crisp.
+	void SceneDofQuad(Renderer& renderer)
+	{
+		LPDIRECT3DDEVICE9 device = renderer.Device();
+		LPDIRECT3DTEXTURE9 rtS = nullptr;
+		LPDIRECT3DSURFACE9 surfS = nullptr;
+		LPDIRECT3DTEXTURE9 depthS = nullptr;
+		TEST_ASSERT(CreateRenderTarget(device, kWidth, kHeight, &rtS, &surfS));
+		TEST_ASSERT(SUCCEEDED(device->CreateDepthTexture(kWidth, kHeight, &depthS)));
+		LPDIRECT3DTEXTURE9 farTex = MakeCheckerTextureRect(device, kWidth, kHeight, 1,
+				D3DCOLOR_ARGB(255, 255, 255, 255), D3DCOLOR_ARGB(255, 0, 0, 0));
+		LPDIRECT3DTEXTURE9 nearTex = MakeCheckerTextureRect(device, 80, kHeight, 1,
+				D3DCOLOR_ARGB(255, 250, 240, 200), D3DCOLOR_ARGB(255, 20, 30, 60));
+		TEST_ASSERT(farTex != nullptr && nearTex != nullptr);
+
+		device->SetRenderTarget(0, surfS);
+		device->SetDepthTexture(depthS);
+		SetViewportRect(renderer, 0, 0, kWidth, kHeight);
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+		STATEMANAGER.SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+		device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000000, 1.0f, 0);
+
+		// Eye at (0,0,3) looking at the origin, 60 degrees vertical FOV,
+		// near 0.5 far 100: viewZ 30 for the far quad (world z=-27) and viewZ 5
+		// for the near quad (world z=-2).
+		Perspective(renderer, 0.0f, 0.0f, 3.0f);
+		const float tanHalf = std::tan(30.0f * 3.14159265358979323846f / 180.0f);
+		const float halfH30 = tanHalf * 30.0f;
+		const float halfW30 = halfH30 * (float)kWidth / (float)kHeight;
+		const float halfH5 = tanHalf * 5.0f;
+		const float halfW5 = halfH5 * (float)kWidth / (float)kHeight;
+		const uint32_t white = D3DCOLOR_ARGB(255, 255, 255, 255);
+
+		BindSampled(farTex);
+		{
+			std::vector<Vertex> v = {
+				{-halfW30, halfH30, -27.0f, white, 0.0f, 0.0f},
+				{halfW30, halfH30, -27.0f, white, 1.0f, 0.0f},
+				{halfW30, -halfH30, -27.0f, white, 1.0f, 1.0f},
+				{-halfW30, halfH30, -27.0f, white, 0.0f, 0.0f},
+				{halfW30, -halfH30, -27.0f, white, 1.0f, 1.0f},
+				{-halfW30, -halfH30, -27.0f, white, 0.0f, 1.0f},
+			};
+			renderer.Draw(D3DPT_TRIANGLELIST, 2, v);
+		}
+		BindSampled(nearTex);
+		{
+			std::vector<Vertex> v = {
+				{-halfW5, halfH5, -2.0f, white, 0.0f, 0.0f},
+				{0.0f, halfH5, -2.0f, white, 1.0f, 0.0f},
+				{0.0f, -halfH5, -2.0f, white, 1.0f, 1.0f},
+				{-halfW5, halfH5, -2.0f, white, 0.0f, 0.0f},
+				{0.0f, -halfH5, -2.0f, white, 1.0f, 1.0f},
+				{-halfW5, -halfH5, -2.0f, white, 0.0f, 1.0f},
+			};
+			renderer.Draw(D3DPT_TRIANGLELIST, 2, v);
+		}
+		STATEMANAGER.SetTexture(0, nullptr);
+
+		device->SetRenderTarget(0, nullptr);
+		device->SetDepthStencilSurface(nullptr);
+		SetViewportRect(renderer, 0, 0, kWidth, kHeight);
+		device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF000000, 1.0f, 0);
+
+		DepthOfFieldParams params;
+		params.nearZ = 0.5f;
+		params.farZ = 100.0f;
+		params.focusDistance = 5.0f;
+		params.focusRange = 2.0f;
+		params.blurRadius = 4.0f;
+		TEST_ASSERT(SUCCEEDED(device->PostProcessDepthOfField(rtS, depthS, params)));
+
+		// HUD drawn after the composite must stay sharp and untouched.
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, FALSE);
+		OrthoSize(renderer, static_cast<float>(kWidth), static_cast<float>(kHeight));
+		renderer.Draw(D3DPT_TRIANGLELIST, 2,
+					  Quad(136.0f, 4.0f, 156.0f, 16.0f, -0.5f, D3DCOLOR_ARGB(255, 250, 240, 30)));
+
+		surfS->Release();
+		rtS->Release();
+		depthS->Release();
+		farTex->Release();
+		nearTex->Release();
+	}
+
+	bool VerifyDofQuad(const render::Image& image)
+	{
+		bool ok = true;
+		const double nearContrast = RegionHorizontalContrast(image, 6, 40, 60, 40);
+		const double farContrast = RegionHorizontalContrast(image, 92, 40, 56, 40);
+		const int nearSpread = RegionChannelSpread(image, 6, 40, 60, 40);
+		const int farSpread = RegionChannelSpread(image, 92, 40, 56, 40);
+		std::printf("[info] dof_quad contrast near=%.1f far=%.1f spread near=%d far=%d\n",
+					nearContrast, farContrast, nearSpread, farSpread);
+		ok &= nearContrast >= 100.0;
+		ok &= farContrast <= 70.0;
+		ok &= nearSpread >= 150;
+		ok &= farSpread <= 120;
+		ok &= ProbePixelBytes(image, "dof_quad/near_sharp_texel", 74, 60, 250, 240, 200, 255, 4);
+		ok &= ProbePixelBytes(image, "dof_quad/hud_after_composite", 146, 10, 250, 240, 30, 255, 3);
+		return ok;
+	}
+
+	// G2.2: depth of field over a linear depth gradient: focus band sharp, the far
+	// side fully blurred.
+	void SceneDofGradient(Renderer& renderer)
+	{
+		LPDIRECT3DDEVICE9 device = renderer.Device();
+		LPDIRECT3DTEXTURE9 rtS = nullptr;
+		LPDIRECT3DSURFACE9 surfS = nullptr;
+		LPDIRECT3DTEXTURE9 depthS = nullptr;
+		TEST_ASSERT(CreateRenderTarget(device, kWidth, kHeight, &rtS, &surfS));
+		TEST_ASSERT(SUCCEEDED(device->CreateDepthTexture(kWidth, kHeight, &depthS)));
+		LPDIRECT3DTEXTURE9 checker = MakeCheckerTextureRect(device, kWidth, kHeight, 1,
+				D3DCOLOR_ARGB(255, 255, 255, 255), D3DCOLOR_ARGB(255, 0, 0, 0));
+		TEST_ASSERT(checker != nullptr);
+
+		device->SetRenderTarget(0, surfS);
+		device->SetDepthTexture(depthS);
+		SetViewportRect(renderer, 0, 0, kWidth, kHeight);
+		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+		STATEMANAGER.SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+		STATEMANAGER.SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+		device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000000, 1.0f, 0);
+
+		// Centered orthographic projection with z mapped directly to depth [0,1]:
+		// the tilted quad writes a linear depth gradient from 0.30 (left) to 0.95
+		// (right) while the checker texture maps 1:1 onto the 160x120 target.
+		renderer.SetOrtho3D(static_cast<float>(kWidth), static_cast<float>(kHeight), 0.0f, -1.0f);
+		renderer.IdentityWorldView();
+		const uint32_t white = D3DCOLOR_ARGB(255, 255, 255, 255);
+		BindSampled(checker);
+		{
+			std::vector<Vertex> v = {
+				{-80.0f, 60.0f, 0.30f, white, 0.0f, 0.0f},
+				{80.0f, 60.0f, 0.95f, white, 1.0f, 0.0f},
+				{80.0f, -60.0f, 0.95f, white, 1.0f, 1.0f},
+				{-80.0f, 60.0f, 0.30f, white, 0.0f, 0.0f},
+				{80.0f, -60.0f, 0.95f, white, 1.0f, 1.0f},
+				{-80.0f, -60.0f, 0.30f, white, 0.0f, 1.0f},
+			};
+			renderer.Draw(D3DPT_TRIANGLELIST, 2, v);
+		}
+		STATEMANAGER.SetTexture(0, nullptr);
+
+		device->SetRenderTarget(0, nullptr);
+		device->SetDepthStencilSurface(nullptr);
+		SetViewportRect(renderer, 0, 0, kWidth, kHeight);
+		device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF000000, 1.0f, 0);
+
+		DepthOfFieldParams params;
+		params.nearZ = 0.5f;
+		params.farZ = 100.0f;
+		params.focusDistance = 1.24f;
+		params.focusRange = 0.5f;
+		params.blurRadius = 4.0f;
+		TEST_ASSERT(SUCCEEDED(device->PostProcessDepthOfField(rtS, depthS, params)));
+
+		surfS->Release();
+		rtS->Release();
+		depthS->Release();
+		checker->Release();
+	}
+
+	bool VerifyDofGradient(const render::Image& image)
+	{
+		bool ok = true;
+		const double leftContrast = RegionHorizontalContrast(image, 12, 45, 28, 30);
+		const double midContrast = RegionHorizontalContrast(image, 65, 45, 30, 30);
+		const double rightContrast = RegionHorizontalContrast(image, 128, 45, 28, 30);
+		const int leftSpread = RegionChannelSpread(image, 12, 45, 28, 30);
+		const int rightSpread = RegionChannelSpread(image, 128, 45, 28, 30);
+		std::printf("[info] dof_gradient contrast left=%.1f mid=%.1f right=%.1f spread left=%d right=%d\n",
+					leftContrast, midContrast, rightContrast, leftSpread, rightSpread);
+		ok &= leftContrast >= 80.0;
+		ok &= midContrast >= 80.0;
+		ok &= rightContrast <= 70.0;
+		ok &= leftSpread >= 150;
+		ok &= rightSpread <= 120;
+		ok &= ProbePixelBytes(image, "dof_gradient/focus_texel", 20, 60, 255, 255, 255, 255, 4);
+		return ok;
+	}
+
 	struct Scene
 	{
 			const char* name;
@@ -1552,6 +1782,8 @@ namespace
 		{"texop_matrix", SceneTexOpMatrix, VerifyTexOpMatrix},
 		{"rtt_targets", SceneRttTargets, VerifyRttTargets},
 		{"rtt_handles", SceneRttHandles, VerifyRttHandles},
+		{"dof_quad", SceneDofQuad, VerifyDofQuad},
+		{"dof_gradient", SceneDofGradient, VerifyDofGradient},
 	};
 
 	// ---------------------------------------------------------------------------

@@ -697,6 +697,14 @@ namespace eterbase
 				VkShaderModule vertModule = VK_NULL_HANDLE;
 				VkShaderModule fragModule = VK_NULL_HANDLE;
 
+				// Depth-of-field post-process resources (G2.2).
+				VkDescriptorSetLayout dofSetLayout = VK_NULL_HANDLE;
+				VkPipelineLayout dofPipelineLayout = VK_NULL_HANDLE;
+				VkShaderModule dofVertModule = VK_NULL_HANDLE;
+				VkShaderModule dofFragModule = VK_NULL_HANDLE;
+				std::map<std::pair<uint32_t, uint32_t>, VkPipeline> dofPipelines;
+				std::map<std::pair<uint64_t, uint64_t>, VkDescriptorSet> dofSets;
+
 				// Dynamic buffers.
 				VkBuffer ubo = VK_NULL_HANDLE;
 				VkDeviceMemory uboMemory = VK_NULL_HANDLE;
@@ -1615,6 +1623,143 @@ namespace eterbase
 						offscreenColorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 				}
 
+				VkPipeline GetDofPipeline(VkFormat passColorFormat, VkFormat passDepthFormat)
+				{
+					const std::pair<uint32_t, uint32_t> key{(uint32_t)passColorFormat, (uint32_t)passDepthFormat};
+					auto it = dofPipelines.find(key);
+					if (it != dofPipelines.end()) return it->second;
+					VkRenderPass pass = GetRenderPass(passColorFormat, passDepthFormat);
+					if (!pass) return VK_NULL_HANDLE;
+
+					VkPipelineShaderStageCreateInfo stages[2]{};
+					stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+					stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+					stages[0].module = dofVertModule;
+					stages[0].pName = "main";
+					stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+					stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+					stages[1].module = dofFragModule;
+					stages[1].pName = "main";
+
+					VkPipelineVertexInputStateCreateInfo vertexInput{};
+					vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+
+					VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
+					inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+					inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+					inputAssembly.primitiveRestartEnable = VK_FALSE;
+
+					VkPipelineViewportStateCreateInfo viewportState{};
+					viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+					viewportState.viewportCount = 1;
+					viewportState.scissorCount = 1;
+
+					VkPipelineRasterizationStateCreateInfo raster{};
+					raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+					raster.polygonMode = VK_POLYGON_MODE_FILL;
+					raster.cullMode = VK_CULL_MODE_NONE;
+					raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+					raster.lineWidth = 1.0f;
+
+					VkPipelineMultisampleStateCreateInfo multisample{};
+					multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+					multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+					VkPipelineDepthStencilStateCreateInfo depthStencil{};
+					depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+					depthStencil.depthTestEnable = VK_FALSE;
+					depthStencil.depthWriteEnable = VK_FALSE;
+					depthStencil.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+					depthStencil.depthBoundsTestEnable = VK_FALSE;
+					depthStencil.stencilTestEnable = VK_FALSE;
+
+					VkPipelineColorBlendAttachmentState blendAttachment{};
+					blendAttachment.blendEnable = VK_FALSE;
+					blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+													 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+					VkPipelineColorBlendStateCreateInfo colorBlend{};
+					colorBlend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+					colorBlend.attachmentCount = 1;
+					colorBlend.pAttachments = &blendAttachment;
+
+					const VkDynamicState dynamicStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+					VkPipelineDynamicStateCreateInfo dynamic{};
+					dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+					dynamic.dynamicStateCount = 2;
+					dynamic.pDynamicStates = dynamicStates;
+
+					VkGraphicsPipelineCreateInfo info{};
+					info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+					info.stageCount = 2;
+					info.pStages = stages;
+					info.pVertexInputState = &vertexInput;
+					info.pInputAssemblyState = &inputAssembly;
+					info.pViewportState = &viewportState;
+					info.pRasterizationState = &raster;
+					info.pMultisampleState = &multisample;
+					info.pDepthStencilState = &depthStencil;
+					info.pColorBlendState = &colorBlend;
+					info.pDynamicState = &dynamic;
+					info.layout = dofPipelineLayout;
+					info.renderPass = pass;
+					info.subpass = 0;
+
+					VkPipeline pipeline = VK_NULL_HANDLE;
+					if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline) != VK_SUCCESS)
+					{
+						std::fprintf(stderr, "[VK] failed to create the depth-of-field pipeline\n");
+						return VK_NULL_HANDLE;
+					}
+					dofPipelines[key] = pipeline;
+					return pipeline;
+				}
+
+				VkDescriptorSet GetDofSet(RenderHandle colorHandle, RenderHandle depthHandle,
+										  const TextureResource& color, const DepthResource& depth)
+				{
+					const uint64_t k1 = ((uint64_t)colorHandle.id << 32) | colorHandle.generation;
+					const uint64_t k2 = ((uint64_t)depthHandle.id << 32) | depthHandle.generation;
+					const std::pair<uint64_t, uint64_t> key{k1, k2};
+					auto it = dofSets.find(key);
+					if (it != dofSets.end()) return it->second;
+
+					VkSampler sceneSampler = GetSampler(D3DTADDRESS_CLAMP, D3DTADDRESS_CLAMP,
+														D3DTEXF_LINEAR, D3DTEXF_LINEAR);
+					VkSampler depthSampler = GetSampler(D3DTADDRESS_CLAMP, D3DTADDRESS_CLAMP,
+														D3DTEXF_POINT, D3DTEXF_POINT);
+					if (!sceneSampler || !depthSampler || !dofSetLayout) return VK_NULL_HANDLE;
+
+					VkDescriptorSetAllocateInfo alloc{};
+					alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+					alloc.descriptorPool = descriptorPool;
+					alloc.descriptorSetCount = 1;
+					alloc.pSetLayouts = &dofSetLayout;
+					VkDescriptorSet set = VK_NULL_HANDLE;
+					if (vkAllocateDescriptorSets(device, &alloc, &set) != VK_SUCCESS)
+						return VK_NULL_HANDLE;
+
+					VkDescriptorImageInfo images[2]{};
+					images[0].sampler = sceneSampler;
+					images[0].imageView = color.view;
+					images[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+					images[1].sampler = depthSampler;
+					images[1].imageView = depth.view;
+					images[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+					VkWriteDescriptorSet writes[2]{};
+					for (uint32_t i = 0; i < 2; ++i)
+					{
+						writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+						writes[i].dstSet = set;
+						writes[i].dstBinding = i;
+						writes[i].descriptorCount = 1;
+						writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+						writes[i].pImageInfo = &images[i];
+					}
+					vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+					dofSets[key] = set;
+					return set;
+				}
+
 				VkSampler GetSampler(uint32_t wrapS, uint32_t wrapT, uint32_t mag, uint32_t min)
 				{
 					const uint32_t key = (wrapS & 3u) | ((wrapT & 3u) << 2) | ((mag & 1u) << 4) | ((min & 1u) << 5);
@@ -2094,6 +2239,60 @@ namespace eterbase
 						return false;
 					}
 
+					// Depth-of-field pass: descriptor set layout (scene colour + depth
+					// sampler), push-constant pipeline layout and the shader modules.
+					VkDescriptorSetLayoutBinding dofBindings[2]{};
+					dofBindings[0].binding = 0;
+					dofBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+					dofBindings[0].descriptorCount = 1;
+					dofBindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+					dofBindings[1].binding = 1;
+					dofBindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+					dofBindings[1].descriptorCount = 1;
+					dofBindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+					VkDescriptorSetLayoutCreateInfo dofLayoutInfo{};
+					dofLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+					dofLayoutInfo.bindingCount = 2;
+					dofLayoutInfo.pBindings = dofBindings;
+					if (vkCreateDescriptorSetLayout(device, &dofLayoutInfo, nullptr, &dofSetLayout) != VK_SUCCESS)
+					{
+						deviceFailed = true;
+						return false;
+					}
+					VkPushConstantRange pushRange{};
+					pushRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+					pushRange.offset = 0;
+					pushRange.size = 28;
+					VkPipelineLayoutCreateInfo dofPipelineInfo{};
+					dofPipelineInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+					dofPipelineInfo.setLayoutCount = 1;
+					dofPipelineInfo.pSetLayouts = &dofSetLayout;
+					dofPipelineInfo.pushConstantRangeCount = 1;
+					dofPipelineInfo.pPushConstantRanges = &pushRange;
+					if (vkCreatePipelineLayout(device, &dofPipelineInfo, nullptr, &dofPipelineLayout) != VK_SUCCESS)
+					{
+						deviceFailed = true;
+						return false;
+					}
+					VkShaderModuleCreateInfo dofVertInfo{};
+					dofVertInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+					dofVertInfo.codeSize = kDofVertSpvSize;
+					dofVertInfo.pCode = kDofVertSpv;
+					if (vkCreateShaderModule(device, &dofVertInfo, nullptr, &dofVertModule) != VK_SUCCESS)
+					{
+						deviceFailed = true;
+						return false;
+					}
+					VkShaderModuleCreateInfo dofFragInfo{};
+					dofFragInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+					dofFragInfo.codeSize = kDofFragSpvSize;
+					dofFragInfo.pCode = kDofFragSpv;
+					if (vkCreateShaderModule(device, &dofFragInfo, nullptr, &dofFragModule) != VK_SUCCESS)
+					{
+						deviceFailed = true;
+						return false;
+					}
+
 					// Dynamic uniform buffer (one slot per draw) and vertex buffer.
 					uboStride = AlignUp((uint32_t)sizeof(FrameData), (uint32_t)props.limits.minUniformBufferOffsetAlignment);
 					if (!CreateBuffer((VkDeviceSize)uboStride * kMaxUboSlots, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
@@ -2303,11 +2502,16 @@ namespace eterbase
 						FlushPendingDestroy();
 						for (auto& entry : pipelines) vkDestroyPipeline(device, entry.second, nullptr);
 						pipelines.clear();
+						for (auto& entry : dofPipelines) vkDestroyPipeline(device, entry.second, nullptr);
+						dofPipelines.clear();
+						dofSets.clear();
 						for (auto& entry : samplers) vkDestroySampler(device, entry.second, nullptr);
 						samplers.clear();
 						textureSets.clear();
 						if (vertModule) vkDestroyShaderModule(device, vertModule, nullptr);
 						if (fragModule) vkDestroyShaderModule(device, fragModule, nullptr);
+						if (dofVertModule) vkDestroyShaderModule(device, dofVertModule, nullptr);
+						if (dofFragModule) vkDestroyShaderModule(device, dofFragModule, nullptr);
 						for (auto& entry : framebuffers) vkDestroyFramebuffer(device, entry.second, nullptr);
 						framebuffers.clear();
 						for (VkFramebuffer fb : pendingFramebuffers) vkDestroyFramebuffer(device, fb, nullptr);
@@ -2326,6 +2530,8 @@ namespace eterbase
 						if (pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
 						if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
 						if (setLayout1) vkDestroyDescriptorSetLayout(device, setLayout1, nullptr);
+						if (dofPipelineLayout) vkDestroyPipelineLayout(device, dofPipelineLayout, nullptr);
+						if (dofSetLayout) vkDestroyDescriptorSetLayout(device, dofSetLayout, nullptr);
 						if (commandPool) vkDestroyCommandPool(device, commandPool, nullptr);
 						vkDestroyDevice(device, nullptr);
 						device = VK_NULL_HANDLE;
@@ -2627,13 +2833,69 @@ namespace eterbase
 														  const DepthOfFieldParams& params,
 														  uint32_t width, uint32_t height)
 		{
-						// This backend has no offscreen scene target: the scene is already in the
-						// colour target being presented. Report the pass as handled so the client
-						// does not run its render-target based fallback, which would composite
-						// unbound render-target textures over the frame. Depth of field is not
-						// implemented for this backend yet.
-						return true;
-					}
+			if (!width || !height) return false;
+			if (!m_impl->EnsureDevice()) return false;
+			ResourceSlot* color = m_impl->Lookup(colorTexture, ResourceKind::Texture);
+			ResourceSlot* depth = m_impl->Lookup(depthTexture, ResourceKind::DepthTexture);
+			if (!color || !depth || !color->texture.image || !color->texture.view ||
+				!depth->depth.image || !depth->depth.view)
+				return false;
+			if (!m_impl->EnsureRecording()) return false;
+
+			Impl::ResolvedTarget target;
+			if (!m_impl->ResolveTarget(target) || !target.valid || target.incomplete) return false;
+			// The scene and depth sources cannot be the destination attachments.
+			if (target.colorView == color->texture.view) return false;
+			if (target.depthView && target.depthView == depth->depth.view) return false;
+
+			m_impl->EndRenderPassIfActive();
+			m_impl->CmdTransitionTracked(color->texture.image, VK_IMAGE_ASPECT_COLOR_BIT, color->texture.layout,
+										 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color->texture.mipLevels);
+			m_impl->CmdTransitionTracked(depth->depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, depth->depth.layout,
+										 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1);
+			if (!m_impl->BeginRenderPassIfNeeded()) return false;
+
+			const VkFormat depthFmt = m_impl->curHasDepth ? m_impl->depthFormat : VK_FORMAT_UNDEFINED;
+			VkPipeline pipeline = m_impl->GetDofPipeline(m_impl->curColorFormat, depthFmt);
+			if (!pipeline) return false;
+			VkDescriptorSet set = m_impl->GetDofSet(colorTexture, depthTexture, color->texture, depth->depth);
+			if (!set) return false;
+
+			struct DofPush
+			{
+				float texel[2];
+				float nearZ;
+				float farZ;
+				float focusDistance;
+				float focusRange;
+				float blurRadius;
+			};
+			static_assert(sizeof(DofPush) == 28, "DOF push constants must match the shader block");
+			DofPush push{{1.0f / (float)width, 1.0f / (float)height}, params.nearZ, params.farZ,
+						 params.focusDistance, params.focusRange, params.blurRadius};
+
+			VkCommandBuffer commandBuffer = m_impl->cmd;
+			vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+			vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->dofPipelineLayout,
+									0, 1, &set, 0, nullptr);
+			vkCmdPushConstants(commandBuffer, m_impl->dofPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
+							   0, sizeof(push), &push);
+
+			VkViewport viewport{};
+			viewport.x = 0.0f;
+			viewport.y = m_impl->curOnSwapchain ? (float)height : 0.0f;
+			viewport.width = (float)width;
+			viewport.height = m_impl->curOnSwapchain ? -(float)height : (float)height;
+			viewport.minDepth = 0.0f;
+			viewport.maxDepth = 1.0f;
+			vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+			VkRect2D scissor{};
+			scissor.offset = {0, 0};
+			scissor.extent = {width, height};
+			vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+			vkCmdDraw(commandBuffer, 4, 1, 0, 0);
+			return true;
+		}
 
 		void VulkanRenderBackend::SetViewport(int32_t x, int32_t y, uint32_t width, uint32_t height)
 		{

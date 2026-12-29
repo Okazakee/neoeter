@@ -1414,6 +1414,10 @@ void main()
 			glActiveTexture(GL_TEXTURE1);
 			glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture1);
 
+			GLfloat previousTextureMatrix[16];
+			glMatrixMode(GL_TEXTURE);
+			glGetFloatv(GL_TEXTURE_MATRIX, previousTextureMatrix);
+
 			glPushAttrib(GL_ALL_ATTRIB_BITS);
 			glMatrixMode(GL_PROJECTION);
 			glPushMatrix();
@@ -1422,7 +1426,6 @@ void main()
 			glPushMatrix();
 			glLoadIdentity();
 			glMatrixMode(GL_TEXTURE);
-			glPushMatrix();
 			glLoadIdentity();
 			glMatrixMode(GL_MODELVIEW);
 
@@ -1481,7 +1484,7 @@ void main()
 			glActiveTexture((GLenum)previousActiveTexture);
 
 			glMatrixMode(GL_TEXTURE);
-			glPopMatrix();
+			glLoadMatrixf(previousTextureMatrix);
 			glMatrixMode(GL_MODELVIEW);
 			glPopMatrix();
 			glMatrixMode(GL_PROJECTION);

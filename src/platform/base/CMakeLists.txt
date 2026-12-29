@@ -62,10 +62,16 @@ if(NEOETER_RENDERER STREQUAL "VK")
         OUTPUT ${_VK_GEN_HEADER}
         COMMAND ${GLSLC_EXECUTABLE} -fshader-stage=vert ${_VK_SHADER_DIR}/fixed_function.vert -o ${CMAKE_CURRENT_BINARY_DIR}/fixed_function.vert.spv
         COMMAND ${GLSLC_EXECUTABLE} -fshader-stage=frag ${_VK_SHADER_DIR}/fixed_function.frag -o ${CMAKE_CURRENT_BINARY_DIR}/fixed_function.frag.spv
+        COMMAND ${GLSLC_EXECUTABLE} -fshader-stage=vert ${_VK_SHADER_DIR}/dof.vert -o ${CMAKE_CURRENT_BINARY_DIR}/dof.vert.spv
+        COMMAND ${GLSLC_EXECUTABLE} -fshader-stage=frag ${_VK_SHADER_DIR}/dof.frag -o ${CMAKE_CURRENT_BINARY_DIR}/dof.frag.spv
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/backends/vk/embed_spirv.py ${_VK_GEN_HEADER}
                 kVertSpv=${CMAKE_CURRENT_BINARY_DIR}/fixed_function.vert.spv
                 kFragSpv=${CMAKE_CURRENT_BINARY_DIR}/fixed_function.frag.spv
-        DEPENDS ${_VK_SHADER_DIR}/fixed_function.vert ${_VK_SHADER_DIR}/fixed_function.frag ${CMAKE_CURRENT_SOURCE_DIR}/backends/vk/embed_spirv.py
+                kDofVertSpv=${CMAKE_CURRENT_BINARY_DIR}/dof.vert.spv
+                kDofFragSpv=${CMAKE_CURRENT_BINARY_DIR}/dof.frag.spv
+        DEPENDS ${_VK_SHADER_DIR}/fixed_function.vert ${_VK_SHADER_DIR}/fixed_function.frag
+                ${_VK_SHADER_DIR}/dof.vert ${_VK_SHADER_DIR}/dof.frag
+                ${CMAKE_CURRENT_SOURCE_DIR}/backends/vk/embed_spirv.py
         COMMENT "Compiling Vulkan shaders to SPIR-V"
         VERBATIM)
     set_source_files_properties(${_VK_GEN_HEADER} PROPERTIES GENERATED TRUE)
