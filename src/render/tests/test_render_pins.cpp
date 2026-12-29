@@ -500,6 +500,66 @@ int main()
 		TEST_ASSERT_MSG(repeat.hash == base.hash, "baseline frame must be reproducible after a variation");
 	}
 
+	// ------------------------------------------- 7. full-target Clear (P1-6 B01)
+	TEST_SECTION("Clear clears the whole target ignoring scissor and colour/depth write masks");
+	auto drawScissoredRedOnly = [&]()
+	{
+		ResetFrame(renderer, d3d);
+		STATEMANAGER.SetTexture(0, white);
+		const RECT rect = {40, 40, 100, 80};
+		TEST_ASSERT(d3d->SetScissorRect(&rect) == S_OK);
+		STATEMANAGER.SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
+		STATEMANAGER.SetRenderState(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED);
+		DrawQuad(d3d, 0xFFFFFFFFu);
+	};
+	drawScissoredRedOnly();
+	TEST_ASSERT(capture(other));
+	std::printf("[info] %s clear_b01 draw centre=(%u,%u,%u) corner=(%u,%u,%u)\n", rendererTag,
+				PixelAt(other.image, 80, 60)[0], PixelAt(other.image, 80, 60)[1], PixelAt(other.image, 80, 60)[2],
+				PixelAt(other.image, 10, 10)[0], PixelAt(other.image, 10, 10)[1], PixelAt(other.image, 10, 10)[2]);
+	TEST_ASSERT_MSG(PixelAt(other.image, 80, 60)[0] == 0xFF && PixelAt(other.image, 80, 60)[1] == 0x18 &&
+							PixelAt(other.image, 80, 60)[2] == 0x20,
+					"the scissored red-only probe writes red inside the rect only");
+	TEST_ASSERT_MSG(PixelAt(other.image, 10, 10)[0] == 0x10 && PixelAt(other.image, 10, 10)[1] == 0x18,
+					"the scissored red-only probe leaves pixels outside the rect untouched");
+	// Colour + depth clear while the scissor and the red-only write mask are
+	// still the state left by the last ApplyState: the whole target clears.
+	d3d->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, D3DCOLOR_ARGB(255, 0x33, 0x66, 0x99), 1.0f, 0);
+	TEST_ASSERT(capture(other));
+	std::printf("[info] %s clear_b01 clear centre=(%u,%u,%u,%u) corner=(%u,%u,%u,%u)\n", rendererTag,
+				PixelAt(other.image, 80, 60)[0], PixelAt(other.image, 80, 60)[1], PixelAt(other.image, 80, 60)[2],
+				PixelAt(other.image, 80, 60)[3], PixelAt(other.image, 4, 4)[0], PixelAt(other.image, 4, 4)[1],
+				PixelAt(other.image, 4, 4)[2], PixelAt(other.image, 4, 4)[3]);
+	const uint8_t* clrCentre = PixelAt(other.image, 80, 60);
+	const uint8_t* clrCorner = PixelAt(other.image, 4, 4);
+	TEST_ASSERT_MSG(clrCentre[0] == 0x33 && clrCentre[1] == 0x66 && clrCentre[2] == 0x99 && clrCentre[3] == 0xFF &&
+							clrCorner[0] == 0x33 && clrCorner[1] == 0x66 && clrCorner[2] == 0x99 && clrCorner[3] == 0xFF,
+					"Clear must ignore the bound scissor rect and colour-write mask");
+	// Restoration probe: the draw state saved by ApplyState is still there, a
+	// full-mask draw writes every channel; then the depth clear with a closed
+	// depth write mask: the depth written at 0.75 by the first quad must be
+	// gone, so a later quad at 0.5 passes where it used to be occluded.
+	STATEMANAGER.SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+	STATEMANAGER.SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
+	ResetFrame(renderer, d3d);
+	STATEMANAGER.SetTexture(0, white);
+	STATEMANAGER.SetRenderState(D3DRS_ZENABLE, TRUE);
+	STATEMANAGER.SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+	STATEMANAGER.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+	{
+		const std::vector<Vertex> back = Quad(40.0f, 40.0f, 100.0f, 80.0f, -500.0f, 0xFF0000FFu);
+		DrawVertices(d3d, kFvf, back.data(), (uint32_t)sizeof(Vertex), 2);
+	}
+	STATEMANAGER.SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+	d3d->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
+	STATEMANAGER.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+	DrawQuad(d3d, 0xFF00FF00u);
+	TEST_ASSERT(capture(other));
+	std::printf("[info] %s clear_b01 depth centre=(%u,%u,%u)\n", rendererTag,
+				PixelAt(other.image, 70, 60)[0], PixelAt(other.image, 70, 60)[1], PixelAt(other.image, 70, 60)[2]);
+	TEST_ASSERT_MSG(PixelAt(other.image, 70, 60)[1] == 0xFF && PixelAt(other.image, 70, 60)[0] == 0x00,
+					"Clear(ZBUFFER) must ignore ZWRITEENABLE and clear the whole depth buffer");
+
 	white->Release();
 	green->Release();
 	device.Destroy();

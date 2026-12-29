@@ -1631,6 +1631,21 @@ void main()
 		bool GLRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
 		{
 			EnsureDefaultFramebuffer();
+			// The seam promises a full-target clear, like D3D9's: the scissor
+			// rectangle and the colour/depth write masks do not restrict it.
+			// glClear honours all three and ApplyState leaves them active, so
+			// the scissor test is switched off and the write masks opened for
+			// the clear; the saved state is restored before returning so the
+			// draw state from the last ApplyState is still in effect (B01).
+			const GLboolean scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
+			GLboolean colorMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+			glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
+			const bool colorMaskOpen = colorMask[0] && colorMask[1] && colorMask[2] && colorMask[3];
+			GLboolean depthMask = GL_TRUE;
+			glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+			if (scissorEnabled)
+				glDisable(GL_SCISSOR_TEST);
+
 			GLbitfield mask = 0;
 			if (flags & D3DCLEAR_TARGET)
 			{
@@ -1643,7 +1658,8 @@ void main()
 			}
 			if (flags & D3DCLEAR_ZBUFFER)
 			{
-				glDepthMask(GL_TRUE);
+				if (!depthMask)
+					glDepthMask(GL_TRUE);
 				glClearDepth(z);
 				mask |= GL_DEPTH_BUFFER_BIT;
 			}
@@ -1655,8 +1671,17 @@ void main()
 			}
 			if (mask)
 			{
+				if (!colorMaskOpen && (mask & GL_COLOR_BUFFER_BIT))
+					glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 				glClear(mask);
 			}
+			// Restore the raster state saved above.
+			if (!colorMaskOpen && (mask & GL_COLOR_BUFFER_BIT))
+				glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+			if ((mask & GL_DEPTH_BUFFER_BIT) && !depthMask)
+				glDepthMask(GL_FALSE);
+			if (scissorEnabled)
+				glEnable(GL_SCISSOR_TEST);
 			return true;
 		}
 
