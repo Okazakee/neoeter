@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Neoeter/Platform/DirectXMathCompat.h>
+
 // Collision Detection
 typedef struct SSphereData
 {
@@ -60,7 +62,7 @@ struct CDynamicSphereInstance
 class CStaticCollisionData
 {
 	public:
-		DWORD dwType;
+		uint32_t dwType;
 		char szName[32 + 1];
 
 		D3DXVECTOR3 v3Position;

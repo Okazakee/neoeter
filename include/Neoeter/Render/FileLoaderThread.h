@@ -1,9 +1,13 @@
 #ifndef __INC_YMIR_ETERLIB_FILELOADERTHREAD_H__
 #define __INC_YMIR_ETERLIB_FILELOADERTHREAD_H__
 
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <vector>
+
+#include <Neoeter/Platform/PortTypes.h>
+
 #include "Thread.h"
 #include "Mutex.h"
 
@@ -28,21 +32,19 @@ class CFileLoaderThread
 		void Shutdown();
 
 	protected:
-		static UINT CALLBACK EntryPoint(void* pThis);
-		UINT Run(void* arg);
+		static uint32_t CALLBACK EntryPoint(void* pThis);
+		uint32_t Run(void* arg);
 
 		void* Arg() const { return m_pArg; }
 		void Arg(void* arg) { m_pArg = arg; }
 
-		HANDLE m_hThread;
+		PlatformThreadHandle m_hThread;
 
 	private:
 		void* m_pArg;
-		unsigned m_uThreadID;
 
 	protected:
-		UINT Setup();
-		UINT Execute(void* pvArg);
+		uint32_t Execute(void* pvArg);
 		void Destroy();
 		void Process();
 
@@ -53,9 +55,8 @@ class CFileLoaderThread
 		std::deque<TData> m_pCompleteDeque;
 		Mutex m_CompleteMutex;
 
-		HANDLE m_hSemaphore;
-		int m_iRestSemCount;
-		bool m_bShutdowned;
+		PlatformSemaphoreHandle m_hSemaphore;
+		std::atomic<bool> m_bShutdowned;
 };
 
 #endif

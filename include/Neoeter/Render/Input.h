@@ -1,10 +1,10 @@
 #pragma once
 
-// T1.3: the keyboard is SDL2 on every target. This header only exposes the
+// The keyboard is SDL2 on every target. This header only exposes the
 // game-facing contract (DirectInput scan codes + edge events); the SDL
 // translation lives in Input.cpp.
 
-#include <Platform/Platform.h>
+#include <Neoeter/Platform/Platform.h>
 
 class CInputKeyboard
 {
@@ -12,9 +12,9 @@ class CInputKeyboard
 		CInputKeyboard();
 		virtual ~CInputKeyboard();
 
-		// Kept as HWND for the historical call sites (CPythonApplication); SDL2
+		// Kept as PlatformWindow for the historical call sites (CPythonApplication); SDL2
 		// owns the device, so the handle is not used.
-		bool InitializeKeyboard(HWND hWnd);
+		bool InitializeKeyboard(PlatformWindow hWnd);
 		void UpdateKeyboard();
 		void ResetKeyboard();
 

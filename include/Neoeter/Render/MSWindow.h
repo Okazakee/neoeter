@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Neoeter/Platform/Base/Stl.h>
+#include <Neoeter/Platform/Platform.h>
 
 #include <SDL2/SDL.h>
 
@@ -12,7 +13,7 @@ class CMSWindow
 		virtual ~CMSWindow();
 
 		void Destroy();
-		bool Create(const char* c_szName, int brush = BLACK_BRUSH, DWORD cs = 0, DWORD ws = WS_OVERLAPPEDWINDOW, HICON hIcon = NULL, int iCursorResource = 32512, int width = 0, int height = 0);
+		bool Create(const char* c_szName, int brush = BLACK_BRUSH, uint32_t cs = 0, uint32_t ws = WS_OVERLAPPEDWINDOW, HICON hIcon = NULL, int iCursorResource = 32512, int width = 0, int height = 0);
 
 		void Show();
 		void Hide();
@@ -40,8 +41,8 @@ class CMSWindow
 		int GetScreenWidth();
 		int GetScreenHeight();
 
-		HWND GetWindowHandle();
-		HINSTANCE GetInstance();
+		PlatformWindow GetWindowHandle();
+		PlatformInstance GetInstance();
 
 		static SDL_Window* ms_pSDLWindow;
 		static SDL_Renderer* ms_pSDLRenderer;
@@ -50,15 +51,19 @@ class CMSWindow
 		static SDL_Renderer* GetSDLRenderer() { return ms_pSDLRenderer; }
 		static SDL_GLContext GetGLContext() { return ms_pGLContext; }
 
-		virtual LRESULT WindowProcedure(HWND hWnd, UINT uiMsg, WPARAM wParam, LPARAM lParam);
-		virtual void OnSize(WPARAM wParam, LPARAM lParam);
+		// Shows the frame the renderer just drew: swaps the GL context, presents
+		// the software renderer, or updates the window surface, in that order.
+		static void Present();
+
+		virtual intptr_t WindowProcedure(PlatformWindow hWnd, uint32_t uiMsg, uintptr_t wParam, intptr_t lParam);
+		virtual void OnSize(uintptr_t wParam, intptr_t lParam);
 
 	protected:
-		HWND m_hWnd;
+		PlatformWindow m_hWnd;
 		RECT m_rect;
 		bool m_isActive;
 		bool m_isVisible;
 
 	protected:
-		static HINSTANCE ms_hInstance;
+		static PlatformInstance ms_hInstance;
 };

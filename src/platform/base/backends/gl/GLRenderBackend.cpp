@@ -1,16 +1,16 @@
-// OpenGL backend (T1.7).
+// OpenGL backend.
 //
-// This is the only file in EterBase that issues OpenGL calls (invariant R1).
-// The code below is the pre-seam renderer with the D3D9 façade removed: state
-// application follows src/Direct3DDevice9Compat.cpp's previous SetupGLState(),
-// vertex-array setup and draw order verbatim so Linux output is unchanged.
+// This is the only file in EterBase that issues OpenGL calls.
+// The code below is the renderer with the D3D9 façade removed: state
+// application, vertex-array setup and draw order match the D3D9 path so Linux
+// output stays unchanged.
 
 #if defined(OPENMT2_RENDERER_GL)
 
 #include "GLRenderBackend.h"
 
-#include <Platform/DirectXMathCompat.h>
-#include <Platform/GLCompat.h>
+#include <Neoeter/Platform/DirectXMathCompat.h>
+#include <Neoeter/Platform/GLCompat.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -208,7 +208,10 @@ namespace eterbase
 
 			GLfloat ClampColor(float value)
 			{
-				if (value < 0.0f) return 0.0f;
+				// NaN must never reach glLightfv/glMaterialfv: a NaN component
+				// in a light colour poisons the fixed-function vertex colour
+				// (0 * NaN) and the G channel of the 3C actor saturated.
+				if (!(value > 0.0f)) return 0.0f;
 				if (value > 1.0f) return 1.0f;
 				return value;
 			}
@@ -1720,6 +1723,17 @@ void main()
 									   uint32_t* outArgb)
 		{
 			if (!outArgb || !width || !height) return false;
+			// The GL error state is sticky: an error raised earlier in the frame
+			// would make a successful readback look failed. Drain it first so the
+			// check below only sees what this call raises.
+			GLenum stale = glGetError();
+			if (stale != GL_NO_ERROR)
+			{
+				// The error belongs to an earlier draw call, not to this read:
+				// report it instead of letting it hide inside the drain.
+				fprintf(stderr, "[gl] Readback: discarded stale GL error 0x%04x before reading\n", stale);
+				while (glGetError() != GL_NO_ERROR) {}
+			}
 			glPixelStorei(GL_PACK_ALIGNMENT, 1);
 			glReadPixels((GLint)x, (GLint)y, (GLsizei)width, (GLsizei)height,
 						 GL_BGRA, GL_UNSIGNED_BYTE, outArgb);

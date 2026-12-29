@@ -1,5 +1,11 @@
 #pragma once
 
+#include <cstdint>
+#include <cstddef>
+
+#include <Neoeter/Platform/PlatformWindow.h>
+#include <Neoeter/Platform/Port.h>
+
 #if defined(_WIN32) || defined(_WIN64)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -10,6 +16,7 @@
 #pragma warning(default : 4201)
 #include <direct.h>
 #include <io.h>
+#include <winsock.h>
 // DirectInput Keyboard Scan Codes
 #ifndef DIK_ESCAPE
 #define DIK_ESCAPE 0x01
@@ -159,7 +166,7 @@
 #endif
 
 #ifdef __cplusplus
-// T1.9: MinGW's windows.h does not define the min/max macros MSVC
+// MinGW's windows.h does not define the min/max macros MSVC
 // provided, so publish the same helpers the non-Windows branch uses
 // (including mixed-type calls such as min(int, size_t)).
 #include <algorithm>
@@ -801,9 +808,6 @@ inline HANDLE CreateSemaphoreA(void* /*lpSemaphoreAttributes*/, LONG lInitialCou
 	h->maxCount = lMaximumCount;
 	return (HANDLE)h;
 }
-#ifndef CreateSemaphore
-#define CreateSemaphore CreateSemaphoreA
-#endif
 
 inline BOOL ReleaseSemaphore(HANDLE hSemaphore, LONG lReleaseCount, LONG* lpPreviousCount)
 {
@@ -1134,49 +1138,6 @@ inline HWND CreateWindowA(LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU
 inline BOOL ShowWindow(HWND, int) { return TRUE; }
 inline BOOL InvalidateRect(HWND, const RECT*, BOOL) { return TRUE; }
 inline int GetSystemMetrics(int nIndex) { return (nIndex == SM_CXSCREEN) ? 1920 : 1080; }
-struct PlatformWindowState
-{
-		int mouseX;
-		int mouseY;
-		int windowWidth;
-		int windowHeight;
-		HWND capturedWnd;
-};
-inline PlatformWindowState& GetPlatformWindowState()
-{
-	static PlatformWindowState s_ws = {0, 0, 1024, 768, (HWND)0};
-	return s_ws;
-}
-inline void Platform_SetCursorPos(int x, int y)
-{
-	GetPlatformWindowState().mouseX = x;
-	GetPlatformWindowState().mouseY = y;
-}
-typedef void (*Platform_WarpMouseCallback)(int x, int y);
-inline Platform_WarpMouseCallback& Platform_GetWarpMouseCallback()
-{
-	static Platform_WarpMouseCallback s_cb = nullptr;
-	return s_cb;
-}
-inline void Platform_SetWarpMouseCallback(Platform_WarpMouseCallback cb)
-{
-	Platform_GetWarpMouseCallback() = cb;
-}
-inline void Platform_WarpMouse(int x, int y)
-{
-	auto cb = Platform_GetWarpMouseCallback();
-	if (cb) cb(x, y);
-}
-inline void Platform_SetWindowResolution(int w, int h)
-{
-	GetPlatformWindowState().windowWidth = w;
-	GetPlatformWindowState().windowHeight = h;
-}
-inline void Platform_GetWindowResolution(int* w, int* h)
-{
-	if (w) *w = GetPlatformWindowState().windowWidth;
-	if (h) *h = GetPlatformWindowState().windowHeight;
-}
 inline BOOL GetWindowRect(HWND, LPRECT prc)
 {
 	if (prc)
@@ -1238,25 +1199,6 @@ inline BOOL GetMessageA(LPMSG, HWND, UINT, UINT) { return FALSE; }
 inline BOOL TranslateMessage(const MSG*) { return TRUE; }
 inline LRESULT DispatchMessageA(const MSG*) { return 0; }
 #define DispatchMessage DispatchMessageA
-typedef void (*Platform_QuitCallback)(int);
-inline Platform_QuitCallback& Platform_GetQuitCallback()
-{
-	static Platform_QuitCallback s_cb = nullptr;
-	return s_cb;
-}
-inline void Platform_SetQuitCallback(Platform_QuitCallback cb)
-{
-	Platform_GetQuitCallback() = cb;
-}
-inline std::atomic<bool>& Platform_GetQuitRequested()
-{
-	static std::atomic<bool> s_quitRequested(false);
-	return s_quitRequested;
-}
-inline bool Platform_IsQuitRequested()
-{
-	return Platform_GetQuitRequested().load();
-}
 inline void PostQuitMessage(int exitCode)
 {
 	Platform_GetQuitRequested().store(true);
@@ -1297,18 +1239,18 @@ inline BOOL SystemParametersInfoA(UINT, UINT, PVOID, UINT) { return TRUE; }
 
 inline HWND SetCapture(HWND hWnd)
 {
-	HWND prev = GetPlatformWindowState().capturedWnd;
-	GetPlatformWindowState().capturedWnd = hWnd;
+	HWND prev = GetPlatformWindowState().capturedWindow;
+	GetPlatformWindowState().capturedWindow = hWnd;
 	return prev;
 }
 inline BOOL ReleaseCapture()
 {
-	GetPlatformWindowState().capturedWnd = (HWND)0;
+	GetPlatformWindowState().capturedWindow = (HWND)0;
 	return TRUE;
 }
 inline HWND GetCapture()
 {
-	return GetPlatformWindowState().capturedWnd;
+	return GetPlatformWindowState().capturedWindow;
 }
 
 typedef struct _devicemodeA
@@ -1687,16 +1629,6 @@ inline typename std::common_type<T, U>::type max(T a, U b)
 }
 #endif
 
-// Directory Creation Helper
-inline BOOL CreateDirectoryA(LPCSTR lpPathName, LPVOID lpSecurityAttributes)
-{
-	(void)lpSecurityAttributes;
-	return mkdir(lpPathName, 0755) == 0;
-}
-#ifndef CreateDirectory
-#define CreateDirectory CreateDirectoryA
-#endif
-
 // Timer & Multimedia Helpers
 struct TIMECAPS
 {
@@ -1993,3 +1925,10 @@ inline BOOL SetFileAttributes(LPCSTR, DWORD) { return TRUE; }
 #define DIK_MAIL 0xEC
 #define DIK_MEDIASELECT 0xED
 #endif
+
+// Legacy two-argument directory helper; new code calls the port directly.
+inline BOOL CreateDirectory(const char* path, void* attributes)
+{
+	(void)attributes;
+	return Neoeter::Platform::CreateDirectory(path) ? TRUE : FALSE;
+}

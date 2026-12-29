@@ -1,11 +1,13 @@
 #pragma once
 
+#include <cstdint>
+
 class CGraphicColor
 {
 	public:
 		CGraphicColor(const CGraphicColor& c_rSrcColor);
 		CGraphicColor(float r, float g, float b, float a);
-		CGraphicColor(DWORD color);
+		CGraphicColor(uint32_t color);
 
 		CGraphicColor();
 		~CGraphicColor();
@@ -16,11 +18,11 @@ class CGraphicColor
 
 		void Set(float r, float g, float b, float a);
 		void Set(const CGraphicColor& c_rSrcColor);
-		void Set(DWORD color);
+		void Set(uint32_t color);
 
 		void Blend(float p, const CGraphicColor& c_rSrcColor, const CGraphicColor& c_rDstColor);
 
-		DWORD GetPackValue() const;
+		uint32_t GetPackValue() const;
 
 	protected:
 		float m_r;

@@ -1,14 +1,16 @@
 #include <Neoeter/Render/StdAfx.h>
 #include <Neoeter/Render/MSWindow.h>
-#include <Neoeter/Render/SdlPlatform.h>
+#include <Neoeter/Platform/PlatformWindow.h>
 #include <Neoeter/Debug/Debug.h>
+
+#include "NativeWindow.h"
 
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_syswm.h>
-#include <Platform/GLCompat.h>
+#include <Neoeter/Platform/GLCompat.h>
 
 // Windows GL headers only ship the 1.1 subset; the constant comes from
-// glext.h, which the loader work (T1.4) adds.
+// glext.h, which the loader adds.
 #ifndef GL_LOWER_LEFT
 #define GL_LOWER_LEFT 0x8CA1
 #endif
@@ -50,11 +52,11 @@ static void SDLSetFixedWindowSize(SDL_Window* window, int width, int height)
 	SDL_SetWindowMaximumSize(window, width, height);
 }
 
-HINSTANCE CMSWindow::ms_hInstance = NULL;
+PlatformInstance CMSWindow::ms_hInstance = NULL;
 
-LRESULT CMSWindow::WindowProcedure(HWND hWnd, UINT uiMsg, WPARAM wParam, LPARAM lParam)
+intptr_t CMSWindow::WindowProcedure(PlatformWindow hWnd, uint32_t uiMsg, uintptr_t wParam, intptr_t lParam)
 {
-	// The window is SDL-owned on every target (T1.2); the WM_* messages are
+	// The window is SDL-owned on every target; the WM_* messages are
 	// synthesised by CMSApplication from SDL events, so there is no Win32
 	// window procedure to chain to.
 	(void)hWnd;
@@ -74,7 +76,7 @@ LRESULT CMSWindow::WindowProcedure(HWND hWnd, UINT uiMsg, WPARAM wParam, LPARAM 
 	return 0;
 }
 
-void CMSWindow::OnSize(WPARAM wParam, LPARAM /*lParam*/)
+void CMSWindow::OnSize(uintptr_t wParam, intptr_t /*lParam*/)
 {
 	if (wParam == SIZE_MINIMIZED)
 	{
@@ -112,7 +114,7 @@ void CMSWindow::Destroy()
 	m_isVisible = false;
 }
 
-bool CMSWindow::Create(const char* c_szName, int /*brush*/, DWORD /*cs*/, DWORD /*ws*/, HICON /*hIcon*/, int /*iCursorResource*/, int width, int height)
+bool CMSWindow::Create(const char* c_szName, int /*brush*/, uint32_t /*cs*/, uint32_t /*ws*/, HICON /*hIcon*/, int /*iCursorResource*/, int width, int height)
 {
 	Destroy();
 
@@ -132,15 +134,12 @@ bool CMSWindow::Create(const char* c_szName, int /*brush*/, DWORD /*cs*/, DWORD 
 		if (height <= 0) height = 768;
 	}
 
-	Uint32 windowFlags = SDL_WINDOW_SHOWN;
-
-#if defined(OPENMT2_RENDERER_GL)
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
 	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 	SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-	windowFlags |= SDL_WINDOW_OPENGL;
-#endif
+
+	Uint32 windowFlags = SDL_WINDOW_SHOWN | SDL_WINDOW_OPENGL;
 
 	// Do NOT specify SDL_WINDOW_RESIZABLE; set min/max size equal to target dimensions.
 	// Tiling WMs (i3, Sway, Hyprland, bspwm) automatically treat fixed-size windows as floating.
@@ -164,7 +163,6 @@ bool CMSWindow::Create(const char* c_szName, int /*brush*/, DWORD /*cs*/, DWORD 
 	SDL_SetWindowSize(ms_pSDLWindow, width, height);
 	SDL_SetWindowPosition(ms_pSDLWindow, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 
-#if defined(OPENMT2_RENDERER_GL)
 	ms_pGLContext = SDL_GL_CreateContext(ms_pSDLWindow);
 	if (!ms_pGLContext)
 	{
@@ -194,40 +192,15 @@ bool CMSWindow::Create(const char* c_szName, int /*brush*/, DWORD /*cs*/, DWORD 
 		SDL_GL_SwapWindow(ms_pSDLWindow);
 		Tracef("[SDL2] Initialized OpenGL context for window %p\n", ms_pSDLWindow);
 	}
-#endif
 
 	Neoeter::Debug::Initialize();
 
-	m_hWnd = (HWND)ms_pSDLWindow;
+	m_hWnd = (PlatformWindow)ms_pSDLWindow;
 	m_isActive = true;
 	m_isVisible = true;
 	Platform_SetWindowResolution(width, height);
 	Platform_SetWarpMouseCallback([](int x, int y)
-								  {
-									  if (!ms_pSDLWindow)
-										  return;
-
-#if defined(_WIN32) || defined(_WIN64)
-									  SDL_SysWMinfo info;
-									  SDL_VERSION(&info.version);
-
-									  if (SDL_GetWindowWMInfo(ms_pSDLWindow, &info))
-									  {
-										  POINT point = {x, y};
-										  ClientToScreen(info.info.win.window, &point);
-										  SetCursorPos(point.x, point.y);
-									  }
-									  else
-									  {
-										  int windowX = 0;
-										  int windowY = 0;
-										  SDL_GetWindowPosition(ms_pSDLWindow, &windowX, &windowY);
-										  SDL_WarpMouseGlobal(windowX + x, windowY + y);
-									  }
-#else
-									  SDL_WarpMouseInWindow(ms_pSDLWindow, x, y);
-#endif
-								  });
+								  { Platform_WarpMouseInWindow(ms_pSDLWindow, x, y); });
 	SetRect(&m_rect, 0, 0, width, height);
 
 	Tracef("[SDL2] Created native game window (floating): %p ('%s', %dx%d, video driver: %s)\n",
@@ -283,10 +256,8 @@ bool CMSWindow::SetFullscreen(bool enabled, int width, int height)
 		}
 	}
 
-#if defined(OPENMT2_RENDERER_GL)
 	if (ms_pGLContext)
 		SDL_GL_MakeCurrent(ms_pSDLWindow, ms_pGLContext);
-#endif
 
 	int actualWidth = width;
 	int actualHeight = height;
@@ -316,6 +287,22 @@ void CMSWindow::SetVisibleMode(bool isVisible)
 	}
 }
 
+void CMSWindow::Present()
+{
+	if (ms_pGLContext && ms_pSDLWindow)
+	{
+		SDL_GL_SwapWindow(ms_pSDLWindow);
+	}
+	else if (ms_pSDLRenderer)
+	{
+		SDL_RenderPresent(ms_pSDLRenderer);
+	}
+	else if (ms_pSDLWindow)
+	{
+		SDL_UpdateWindowSurface(ms_pSDLWindow);
+	}
+}
+
 void CMSWindow::Show()
 {
 	m_isVisible = true;
@@ -340,12 +327,12 @@ bool CMSWindow::IsActive()
 	return m_isActive;
 }
 
-HINSTANCE CMSWindow::GetInstance()
+PlatformInstance CMSWindow::GetInstance()
 {
 	return ms_hInstance;
 }
 
-HWND CMSWindow::GetWindowHandle()
+PlatformWindow CMSWindow::GetWindowHandle()
 {
 	return m_hWnd;
 }

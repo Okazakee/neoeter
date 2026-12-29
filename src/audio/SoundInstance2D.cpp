@@ -39,7 +39,7 @@ bool CSoundInstance2D::SetSound(CSoundData* pSoundData)
 	// 또, m_pSoundData가 pSoundData와 같고 m_pSoundData의 레퍼런스
 	// 카운터가 1일 경우, 불필요하게 로드가 일어나므로 미리 레퍼런스
 	// 카운터를 올려놔야 한다.
-	LPVOID lpData = pSoundData->Get();
+	void* lpData = pSoundData->Get();
 
 	AIL_init_sample(m_sample);
 
@@ -71,7 +71,7 @@ bool CSoundInstance2D::IsDone() const
 	return AIL_sample_status(m_sample) == SMP_DONE;
 }
 
-void CSoundInstance2D::Play(int iLoopCount, DWORD dwPlayCycleTimeLimit) const
+void CSoundInstance2D::Play(int iLoopCount, uint32_t dwPlayCycleTimeLimit) const
 {
 	AIL_set_sample_loop_count(m_sample, iLoopCount);
 	AIL_start_sample(m_sample);

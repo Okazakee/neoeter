@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cassert>
-// T4.1: one D3D9 vocabulary on every target.
-#include "Platform/DirectXMathCompat.h"
+// One D3D9 vocabulary on every target.
+#include "Neoeter/Platform/DirectXMathCompat.h"
 
 class CRay
 {

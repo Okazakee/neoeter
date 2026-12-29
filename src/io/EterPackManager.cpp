@@ -1,4 +1,5 @@
 #include <Neoeter/IO/StdAfx.h>
+#include <Neoeter/Platform/Port.h>
 
 #include <fstream>
 #include <iterator>
@@ -8,15 +9,11 @@
 #include <filesystem>
 #include <algorithm>
 
-#if defined(_WIN32)
-#include <io.h> // _access
-#endif
-
 namespace fs = std::filesystem;
 
 static std::string FindCaseInsensitiveFile(const std::string& path)
 {
-	if (_access(path.c_str(), 0) == 0)
+	if (Neoeter::Platform::FileExists(path.c_str()))
 		return path;
 
 	std::error_code ec;
@@ -103,9 +100,6 @@ static std::vector<std::string> FindCaseInsensitiveDirs(const std::string& path)
 #include <Neoeter/IO/Folder.h>
 #include <Neoeter/IO/ZIP.h>
 
-#define PATH_ABSOLUTE_YMIRWORK1 "d:/ymir work/"
-#define PATH_ABSOLUTE_YMIRWORK2 "d:\\ymir work\\"
-
 static std::string NormalizeSeparators(const std::string& path)
 {
 	std::string res = path;
@@ -117,7 +111,9 @@ static std::string NormalizeSeparators(const std::string& path)
 	return res;
 }
 
-// StringPath std::string 버전
+// Names are relative to the pack root. Older data and callers still spell the
+// asset root as an absolute Windows path, so that one prefix is dropped here,
+// on indexing and on lookup alike.
 std::string CEterPackManager::ConvertFileName(std::string fileName)
 {
 	std::string convertedFileName = fileName;
@@ -129,10 +125,14 @@ std::string CEterPackManager::ConvertFileName(std::string fileName)
 			convertedFileName[i] = '/';
 	}
 
+	static const std::string legacyRoot = "d:/ymir work/";
+	if (convertedFileName.rfind(legacyRoot, 0) == 0)
+		convertedFileName.replace(0, legacyRoot.length(), "ymir work/");
+
 	return convertedFileName;
 }
 
-bool CEterPackManager::CompareName(const char* c_szDirectoryName, DWORD /*dwLength*/, const char* c_szFileName)
+bool CEterPackManager::CompareName(const char* c_szDirectoryName, uint32_t /*dwLength*/, const char* c_szFileName)
 {
 	const char* c_pszSrc = c_szDirectoryName;
 	const char* c_pszCmp = c_szFileName;
@@ -161,10 +161,104 @@ struct TimeChecker
 		}
 
 		const char* name;
-		DWORD baseTime;
+		uint32_t baseTime;
 };
 
+std::string CEterPackManager::ResolveName(const std::string& fileName)
+{
+	std::string name = ConvertFileName(fileName);
+	std::lock_guard<std::mutex> lock(m_redirectMutex);
+	for (int hop = 0; hop < 16 && !m_redirects.empty(); ++hop)
+	{
+		auto it = m_redirects.find(name);
+		if (it == m_redirects.end())
+			break;
+		name = it->second;
+	}
+	return name;
+}
+
+void CEterPackManager::SetRedirect(const std::string& from, const std::string& to)
+{
+	std::string key = ConvertFileName(from);
+	std::string value = ConvertFileName(to);
+	std::lock_guard<std::mutex> lock(m_redirectMutex);
+	m_redirects[key] = value;
+}
+
+bool CEterPackManager::RemoveRedirect(const std::string& from)
+{
+	std::string key = ConvertFileName(from);
+	std::lock_guard<std::mutex> lock(m_redirectMutex);
+	return m_redirects.erase(key) != 0;
+}
+
+void CEterPackManager::SetOverride(const std::string& fileName, TPackDataPtr data)
+{
+	std::string key = ConvertFileName(fileName);
+	std::lock_guard<std::mutex> lock(m_redirectMutex);
+	if (data)
+		m_overrides[key] = std::move(data);
+	else
+		m_overrides.erase(key);
+}
+
+bool CEterPackManager::RemoveOverride(const std::string& fileName)
+{
+	std::string key = ConvertFileName(fileName);
+	std::lock_guard<std::mutex> lock(m_redirectMutex);
+	return m_overrides.erase(key) != 0;
+}
+
+void CEterPackManager::SetResolveHook(TResolveHook hook)
+{
+	std::lock_guard<std::mutex> lock(m_redirectMutex);
+	m_resolveHook = hook ? std::make_shared<TResolveHook>(std::move(hook)) : nullptr;
+}
+
+void CEterPackManager::ClearRedirects()
+{
+	std::lock_guard<std::mutex> lock(m_redirectMutex);
+	m_redirects.clear();
+	m_overrides.clear();
+	m_resolveHook.reset();
+}
+
+int CEterPackManager::GetFromRedirectLayer(const std::string& fileName, TPackDataPtr* dataPtr, std::string& resolved)
+{
+	resolved = ResolveName(fileName);
+
+	std::shared_ptr<TResolveHook> hook;
+	{
+		std::lock_guard<std::mutex> lock(m_redirectMutex);
+		auto it = m_overrides.find(resolved);
+		if (it != m_overrides.end())
+		{
+			if (dataPtr)
+				*dataPtr = it->second;
+			return 1;
+		}
+		hook = m_resolveHook;
+	}
+
+	// The hook runs unlocked so it may call back into the manager.
+	if (hook && (*hook)(resolved, dataPtr))
+		return (!dataPtr || *dataPtr) ? 1 : 0;
+
+	return 0;
+}
+
 bool CEterPackManager::Get(const std::string& fileName, TPackDataPtr& dataPtr)
+{
+	std::string resolved;
+	if (GetFromRedirectLayer(fileName, &dataPtr, resolved))
+		return true;
+
+	// Keep the caller's spelling for loose files unless a redirect applied.
+	return GetOriginal(resolved == ConvertFileName(fileName) ? fileName : resolved, dataPtr);
+}
+
+bool CEterPackManager::GetOriginal(const std::string& fileName, TPackDataPtr& dataPtr)
 {
 	if (m_iSearchMode == SEARCH_FILE_FIRST)
 	{
@@ -274,6 +368,17 @@ bool CEterPackManager::isExistInPack(const char* c_szFileName)
 
 bool CEterPackManager::isExist(const char* c_szFileName)
 {
+	std::string resolved;
+	if (GetFromRedirectLayer(c_szFileName, nullptr, resolved))
+		return true;
+
+	if (resolved != ConvertFileName(c_szFileName))
+		return isExistOriginal(resolved.c_str());
+	return isExistOriginal(c_szFileName);
+}
+
+bool CEterPackManager::isExistOriginal(const char* c_szFileName)
+{
 	std::string normPath = NormalizeSeparators(c_szFileName);
 	std::string lowerPath = ConvertFileName(c_szFileName);
 
@@ -285,7 +390,7 @@ bool CEterPackManager::isExist(const char* c_szFileName)
 		return (_access(normPath.c_str(), 0) == 0) || (_access(lowerPath.c_str(), 0) == 0);
 	}
 
-	if ((_access(normPath.c_str(), 0) == 0) || (_access(lowerPath.c_str(), 0) == 0))
+	if (Neoeter::Platform::FileExists(normPath.c_str()) || Neoeter::Platform::FileExists(lowerPath.c_str()))
 		return true;
 
 	return isExistInPack(c_szFileName);

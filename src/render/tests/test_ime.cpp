@@ -1,4 +1,4 @@
-// T1.6 — SDL text input state machine.
+// SDL text input state machine.
 //
 // The tests drive CIME with the same events SDL delivers (TEXTEDITING and
 // TEXTINPUT) and check the buffer the Python `ime` module reads. No X server,
@@ -30,6 +30,9 @@ static std::string CurrentText()
 int main()
 {
 	CIME::Clear();
+	// SDL_TEXTINPUT reaches the buffer only while an edit line has capture.
+	TestIME capture;
+	capture.EnableCaptureInput();
 	TEST_ASSERT(CurrentText().empty());
 	TEST_ASSERT(CIME::GetCompLen() == 0);
 

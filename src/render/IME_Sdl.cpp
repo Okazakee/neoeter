@@ -1,9 +1,8 @@
-// SDL-backed IME (T1.6).
+// SDL-backed IME.
 //
-// The Windows IMM/TSF implementation in IME.cpp is compiled out when
-// OPENMT2_SDL_WINDOW is defined (both targets). SDL delivers the platform IME
-// as SDL_TEXTEDITING (composition) and SDL_TEXTINPUT (committed text); this
-// file turns those events into the text buffer the Python `ime` module reads.
+// SDL is the IME host on every target. It delivers the platform IME as
+// SDL_TEXTEDITING (composition) and SDL_TEXTINPUT (committed text); this file
+// turns those events into the text buffer the Python `ime` module reads.
 //
 // Limitation: SDL does not expose the candidate list or the reading window, so
 // those APIs return empty results. The OS IME window is still shown by SDL on
@@ -12,8 +11,6 @@
 #include <Neoeter/Render/StdAfx.h>
 #include <Neoeter/Render/IME.h>
 #include <Neoeter/Platform/Base/Utils.h>
-
-#if defined(OPENMT2_SDL_WINDOW)
 
 #include <SDL2/SDL.h>
 
@@ -25,26 +22,26 @@ bool CIME::ms_bCaptureInput = false;
 bool CIME::ms_bChineseIME = false;
 bool CIME::ms_bUseIMMCandidate = false;
 
-HWND CIME::ms_hWnd = nullptr;
+PlatformWindow CIME::ms_hWnd = nullptr;
 HKL CIME::ms_hklCurrent = nullptr;
 char CIME::ms_szKeyboardLayout[KL_NAMELENGTH + 1] = {};
 OSVERSIONINFOA CIME::ms_stOSVI = {};
 
-HINSTANCE CIME::ms_hImm32Dll = nullptr;
-HINSTANCE CIME::ms_hCurrentImeDll = nullptr;
-DWORD CIME::ms_dwImeState = 0;
-DWORD CIME::ms_adwId[2] = {0, 0};
+PlatformInstance CIME::ms_hImm32Dll = nullptr;
+PlatformInstance CIME::ms_hCurrentImeDll = nullptr;
+uint32_t CIME::ms_dwImeState = 0;
+uint32_t CIME::ms_adwId[2] = {0, 0};
 
-DWORD CIME::ms_dwIMELevel = 3;
-DWORD CIME::ms_dwIMELevelSaved = 3;
+uint32_t CIME::ms_dwIMELevel = 3;
+uint32_t CIME::ms_dwIMELevelSaved = 3;
 
 bool CIME::ms_bCandidateList = false;
-DWORD CIME::ms_dwCandidateCount = 0;
+uint32_t CIME::ms_dwCandidateCount = 0;
 bool CIME::ms_bVerticalCandidate = false;
 int CIME::ms_iCandListIndexBase = 0;
-WCHAR CIME::ms_wszCandidate[CIME::MAX_CANDLIST][CIME::MAX_CANDIDATE_LENGTH] = {};
-DWORD CIME::ms_dwCandidateSelection = 0;
-DWORD CIME::ms_dwCandidatePageSize = 0;
+wchar_t CIME::ms_wszCandidate[CIME::MAX_CANDLIST][CIME::MAX_CANDIDATE_LENGTH] = {};
+uint32_t CIME::ms_dwCandidateSelection = 0;
+uint32_t CIME::ms_dwCandidatePageSize = 0;
 
 bool CIME::ms_bReadingInformation = false;
 int CIME::ms_iReadingError = 0;
@@ -62,8 +59,8 @@ int CIME::ms_lastpos = 0;
 int CIME::ms_ulbegin = 0;
 int CIME::ms_ulend = 0;
 
-UINT CIME::ms_uOutputCodePage = 65001;
-UINT CIME::ms_uInputCodePage = 65001;
+uint32_t CIME::ms_uOutputCodePage = 65001;
+uint32_t CIME::ms_uInputCodePage = 65001;
 
 std::string CIME::m_stText;
 std::string CIME::m_stComposition;
@@ -126,7 +123,7 @@ CIME::~CIME()
 		ms_pSdlInstance = nullptr;
 }
 
-bool CIME::Initialize(HWND hWnd)
+bool CIME::Initialize(PlatformWindow hWnd)
 {
 	ms_hWnd = hWnd;
 	ms_bInitialized = true;
@@ -180,13 +177,13 @@ int CIME::GetCodePage() { return (int)ms_uOutputCodePage; }
 
 int CIME::GetCandidateCount() { return 0; }
 int CIME::GetCandidatePageCount() { return 0; }
-int CIME::GetCandidate(DWORD, std::string&) { return 0; }
+int CIME::GetCandidate(uint32_t, std::string&) { return 0; }
 int CIME::GetCandidateSelection() { return 0; }
 int CIME::GetReading(std::string&) { return 0; }
 int CIME::GetReadingError() { return 0; }
 
-void CIME::SetInputMode(DWORD dwMode) { ms_dwImeState = dwMode; }
-DWORD CIME::GetInputMode() { return ms_dwImeState; }
+void CIME::SetInputMode(uint32_t dwMode) { ms_dwImeState = dwMode; }
+uint32_t CIME::GetInputMode() { return ms_dwImeState; }
 
 bool CIME::IsIMEEnabled() { return ms_bImeEnabled; }
 
@@ -257,12 +254,12 @@ void CIME::CloseReadingInformation() { ms_bReadingInformation = false; }
 void CIME::ChangeInputLanguage() {}
 void CIME::ChangeInputLanguageWorker() {}
 
-LRESULT CIME::WMInputLanguage(HWND, UINT, WPARAM, LPARAM) { return 0; }
-LRESULT CIME::WMStartComposition(HWND, UINT, WPARAM, LPARAM) { return 0; }
-LRESULT CIME::WMComposition(HWND, UINT, WPARAM, LPARAM) { return 0; }
-LRESULT CIME::WMEndComposition(HWND, UINT, WPARAM, LPARAM) { return 0; }
-LRESULT CIME::WMNotify(HWND, UINT, WPARAM, LPARAM) { return 0; }
-LRESULT CIME::WMChar(HWND, UINT, WPARAM wParam, LPARAM lParam)
+intptr_t CIME::WMInputLanguage(PlatformWindow, uint32_t, uintptr_t, intptr_t) { return 0; }
+intptr_t CIME::WMStartComposition(PlatformWindow, uint32_t, uintptr_t, intptr_t) { return 0; }
+intptr_t CIME::WMComposition(PlatformWindow, uint32_t, uintptr_t, intptr_t) { return 0; }
+intptr_t CIME::WMEndComposition(PlatformWindow, uint32_t, uintptr_t, intptr_t) { return 0; }
+intptr_t CIME::WMNotify(PlatformWindow, uint32_t, uintptr_t, intptr_t) { return 0; }
+intptr_t CIME::WMChar(PlatformWindow, uint32_t, uintptr_t wParam, intptr_t lParam)
 {
 	// Printable characters arrive as committed UTF-8 through SDL_TEXTINPUT
 	// (OnSDLTextInput). WM_CHAR is still used for editing keys and the
@@ -341,7 +338,7 @@ void CIME::DelCurPos()
 
 void CIME::CheckInputLocale() {}
 void CIME::CheckToggleState() {}
-void CIME::SetSupportLevel(DWORD dwImeLevel) { ms_dwIMELevel = dwImeLevel; }
+void CIME::SetSupportLevel(uint32_t dwImeLevel) { ms_dwIMELevel = dwImeLevel; }
 
 void CIME::InsertString(wchar_t* /*szString*/, int /*iSize*/) {}
 void CIME::OnChar(wchar_t c)
@@ -354,7 +351,7 @@ void CIME::OnChar(wchar_t c)
 	ms_curpos = ms_lastpos = (int)m_stText.size();
 }
 
-UINT CIME::GetCodePageFromLang(LANGID) { return 65001; }
+uint32_t CIME::GetCodePageFromLang(LANGID) { return 65001; }
 void CIME::ResultProcess(HIMC) {}
 void CIME::CompositionProcessBuilding(HIMC) {}
 void CIME::CompositionProcess(HIMC) {}
@@ -362,7 +359,7 @@ void CIME::AttributeProcess(HIMC) {}
 void CIME::CandidateProcess(HIMC) {}
 void CIME::ReadingProcess(HIMC) {}
 bool CIME::IsMax(const wchar_t*, int) { return false; }
-DWORD CIME::GetImeId(UINT) { return 0; }
+uint32_t CIME::GetImeId(uint32_t) { return 0; }
 bool CIME::GetReadingWindowOrientation() { return false; }
 void CIME::SetupImeApi() {}
 
@@ -422,5 +419,3 @@ void CIME::OnSDLTextInput(const char* utf8)
 	if (ms_pEvent)
 		ms_pEvent->OnUpdate();
 }
-
-#endif // OPENMT2_SDL_WINDOW

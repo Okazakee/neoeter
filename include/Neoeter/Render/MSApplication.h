@@ -8,7 +8,7 @@ class CMSApplication : public CMSWindow
 		CMSApplication();
 		virtual ~CMSApplication();
 
-		void Initialize(HINSTANCE hInstance);
+		void Initialize(PlatformInstance hInstance);
 
 		void MessageLoop();
 
@@ -18,5 +18,5 @@ class CMSApplication : public CMSWindow
 	protected:
 		void ClearWindowClass();
 
-		LRESULT WindowProcedure(HWND hWnd, UINT uiMsg, WPARAM wParam, LPARAM lParam);
+		intptr_t WindowProcedure(PlatformWindow hWnd, uint32_t uiMsg, uintptr_t wParam, intptr_t lParam);
 };

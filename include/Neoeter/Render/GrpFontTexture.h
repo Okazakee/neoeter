@@ -4,13 +4,16 @@
 #include "GrpImageTexture.h"
 #include "GrpDIB.h"
 
-#include <vector>
 #include <map>
+#include <memory>
+#include <vector>
+
+class CFontRasterizer;
 
 class CGraphicFontTexture : public CGraphicTexture
 {
 	public:
-		typedef std::pair<WORD, wchar_t> TCharacterKey;
+		typedef std::pair<uint16_t, wchar_t> TCharacterKey;
 
 		typedef struct SCharacterInfomation
 		{
@@ -36,12 +39,12 @@ class CGraphicFontTexture : public CGraphicTexture
 		bool CreateDeviceObjects();
 		void DestroyDeviceObjects();
 
-		bool CheckTextureIndex(DWORD dwTexture);
-		void SelectTexture(DWORD dwTexture);
+		bool CheckTextureIndex(uint32_t dwTexture);
+		void SelectTexture(uint32_t dwTexture);
 
 		bool UpdateTexture();
 
-		TCharacterInfomation* GetCharacterInfomation(WORD codePage, wchar_t keyValue);
+		TCharacterInfomation* GetCharacterInfomation(uint16_t codePage, wchar_t keyValue);
 		TCharacterInfomation* UpdateCharacterInfomation(TCharacterKey code);
 
 		bool IsEmpty() const;
@@ -51,31 +54,24 @@ class CGraphicFontTexture : public CGraphicTexture
 
 		bool AppendTexture();
 
-		HFONT GetFont(WORD codePage);
-
 	protected:
 		typedef std::vector<CGraphicImageTexture*> TGraphicImageTexturePointerVector;
 		typedef std::map<TCharacterKey, TCharacterInfomation> TCharacterInfomationMap;
-		typedef std::map<WORD, HFONT> TFontMap;
 
 	protected:
 		CGraphicDib m_dib;
-
-		HFONT m_hFontOld;
-		HFONT m_hFont;
+		std::unique_ptr<CFontRasterizer> m_pRasterizer;
 
 		TGraphicImageTexturePointerVector m_pFontTextureVector;
 
 		TCharacterInfomationMap m_charInfoMap;
-
-		TFontMap m_fontMap;
 
 		int m_x;
 		int m_y;
 		int m_step;
 		bool m_isDirty;
 
-		TCHAR m_fontName[LF_FACESIZE];
-		LONG m_fontSize;
+		char m_fontName[LF_FACESIZE];
+		int32_t m_fontSize;
 		bool m_bItalic;
 };

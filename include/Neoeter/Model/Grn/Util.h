@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Neoeter/Model/Grn/GrannyCompat.h>
+
 // bool GrannyMeshGetTextureAnimation(granny_mesh* pgrnMesh, float* puVelocity, float* pvVelocity);
 // bool GrannyMeshIsTextureAnimation(granny_mesh* pgrnMesh);
 bool GrannyMeshIsDeform(granny_mesh* pgrnMesh);
@@ -10,6 +12,6 @@ struct SMaterialData
 {
 		CGraphicImage* pImage;
 		float fSpecularPower;
-		BOOL isSpecularEnable;
-		BYTE bSphereMapIndex;
+		int32_t isSpecularEnable;
+		uint8_t bSphereMapIndex;
 };
