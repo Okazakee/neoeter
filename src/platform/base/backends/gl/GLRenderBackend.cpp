@@ -1679,7 +1679,12 @@ void main()
 
 		void GLRenderBackend::BindStageTexture(uint32_t stage, RenderHandle texture)
 		{
-			if (stage >= kRenderMaxTextureStages) return;
+			// Stages 2-7 are not applied by this backend (kAppliedStages = 2;
+			// the client and the engine only ever use stages 0-1). Binding a
+			// texture there must not enable the GL texture unit, otherwise the
+			// fixed-function pipeline samples it with the default MODULATE env
+			// while the D3D9 stage is DISABLED (pinned by test_render_pins).
+			if (stage >= kAppliedStages) return;
 
 			ResourceSlot* slot = Lookup(texture, ResourceKind::Texture);
 			glActiveTexture(GL_TEXTURE0 + stage);
@@ -1699,6 +1704,22 @@ void main()
 		{
 			EnsureDefaultFramebuffer();
 			EnsureSamplerObjects();
+			// Texture units above the two applied stages stay disabled: nothing
+			// else in the backend enables them (BindStageTexture rejects
+			// stage >= kAppliedStages), so this runs once per process.
+			static bool s_unusedUnitsDisabled = false;
+			if (!s_unusedUnitsDisabled)
+			{
+				s_unusedUnitsDisabled = true;
+				for (uint32_t stage = kAppliedStages; stage < kRenderMaxTextureStages; ++stage)
+				{
+					glActiveTexture(GL_TEXTURE0 + stage);
+					glDisable(GL_TEXTURE_2D);
+					glDisable(GL_TEXTURE_GEN_S);
+					glDisable(GL_TEXTURE_GEN_T);
+				}
+				glActiveTexture(GL_TEXTURE0);
+			}
 			// 1. Matrix Setup
 			// When rendering into an FBO we flip the clip-space Y axis. Direct3D render
 			// targets store row 0 at the top, while OpenGL stores the bottom row first;

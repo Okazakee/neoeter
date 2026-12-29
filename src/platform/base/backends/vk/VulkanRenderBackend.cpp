@@ -1622,6 +1622,18 @@ namespace eterbase
 					}
 				}
 
+				// True while the default target is not set up yet: no viewport has
+				// sized the offscreen image and no swapchain image has been
+				// acquired. The D3D9 device clears the back buffer during
+				// creation, before the first SetViewport/BeginFrame, so that
+				// clear is an expected no-op instead of a failure (P1-5).
+				bool AwaitingFirstTarget() const
+				{
+					if (targetKind != TargetKind::Default) return false;
+					if (presenting && swapchain && swapImageIndex < swapViews.size()) return false;
+					return !(colorImage && colorView && targetWidth > 0 && targetHeight > 0);
+				}
+
 				bool BeginRenderPassIfNeeded()
 				{
 					if (!EnsureRecording()) return false;
@@ -3215,6 +3227,10 @@ namespace eterbase
 			}
 			if (!m_impl->BeginRenderPassIfNeeded())
 			{
+				// Expected during device creation: the first clear happens before
+				// any target exists (no viewport yet, no swapchain image), and
+				// the first real frame clears the target it draws into.
+				if (m_impl->AwaitingFirstTarget()) return true;
 				std::fprintf(stderr, "[VK] Clear failed: no renderable target (render pass setup)\n");
 				return false;
 			}
