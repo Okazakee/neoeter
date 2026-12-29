@@ -482,14 +482,19 @@ vec3 CombineColor(int op, int arg0, int arg1, int arg2, vec4 texel, vec4 current
 
 float CombineAlpha(int op, int arg1, int arg2, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
 {
-	float s0 = AlphaOperand(arg1, ArgSource(arg1, texel, current, primary, tfactor));
-	float s1 = AlphaOperand(arg2, ArgSource(arg2, texel, current, primary, tfactor));
-	if (op == 1) return current.a;                         // D3DTOP_DISABLE
-	if (op == 2) return s0;                                // D3DTOP_SELECTARG1
-	if (op == 3) return s1;                                // D3DTOP_SELECTARG2
-	if (op == 7 || op == 8) return s0 + s1;                // GL: both ADD and ADDSIGNED use GL_ADD
-	if (op == 10) return s0 - s1;                          // D3DTOP_SUBTRACT
-	return s0 * s1;                                        // D3DTOP_MODULATE / default
+	// Mirrors GLRenderBackend::SetStageAlphaCombine op-for-op (GL is the
+	// reference: ADD and ADDSIGNED both emit GL_ADD, the rest MODULATE; slot 0
+	// keeps arg1's alpha modifier even for DISABLE/SELECTARG2).
+	vec4 s1v = ArgSource(arg1, texel, current, primary, tfactor);
+	vec4 s2v = ArgSource(arg2, texel, current, primary, tfactor);
+	if (op == 1) return AlphaOperand(arg1, current);
+	if (op == 2) return AlphaOperand(arg1, s1v);
+	if (op == 3) return AlphaOperand(arg1, s2v);
+	float s0 = AlphaOperand(arg1, s1v);
+	float s1 = AlphaOperand(arg2, s2v);
+	if (op == 7 || op == 8) return s0 + s1;                // GL_ADD
+	if (op == 10) return s0 - s1;                          // GL_SUBTRACT
+	return s0 * s1;                                        // GL_MODULATE / default
 }
 
 bool AlphaPass(float a)

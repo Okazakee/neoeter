@@ -998,7 +998,92 @@ namespace
 		return ok;
 	}
 
+	// G1.3: stage-1 alpha combine table vs GL SetStageAlphaCombine. Rows use
+	// vertex alpha 64/128/191; columns are D3DTOP 1..10. Op 3 keeps arg1's
+	// COMPLEMENT modifier on arg2's source (GL's operand mapping contract).
+	void SceneStage1AlphaChain(Renderer& renderer)
+	{
+		Ortho(renderer);
+		LPDIRECT3DTEXTURE9 tex0 = CreateTexture(renderer.Device(), 4, 4,
+			std::vector<uint32_t>(16, D3DCOLOR_ARGB(200, 64, 128, 192)));
+		LPDIRECT3DTEXTURE9 tex1 = CreateTexture(renderer.Device(), 4, 4,
+			std::vector<uint32_t>(16, D3DCOLOR_ARGB(90, 255, 128, 0)));
+		TEST_ASSERT(tex0 != nullptr && tex1 != nullptr);
 
+		STATEMANAGER.SetTexture(0, tex0);
+		STATEMANAGER.SetTexture(1, tex1);
+		for (int s = 0; s < 2; ++s)
+		{
+			STATEMANAGER.SetSamplerState(s, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+			STATEMANAGER.SetSamplerState(s, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+		}
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+		STATEMANAGER.SetTextureStageState(1, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+
+		const uint32_t alphas[3] = {64, 128, 191};
+		for (uint32_t op = 1; op <= 10; ++op)
+		{
+			STATEMANAGER.SetTextureStageState(1, D3DTSS_ALPHAOP, op);
+			STATEMANAGER.SetTextureStageState(1, D3DTSS_ALPHAARG1,
+				(op == 3) ? (D3DTA_DIFFUSE | D3DTA_COMPLEMENT) : D3DTA_TEXTURE);
+			STATEMANAGER.SetTextureStageState(1, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+
+			std::vector<VertexTwoTex> vertices;
+			for (int row = 0; row < 3; ++row)
+			{
+				const int col = (int)op - 1;
+				const float x0 = 3.0f + col * 15.0f;
+				const float y0 = 8.0f + row * 36.0f;
+				const uint32_t color = D3DCOLOR_ARGB((int)alphas[row], 255, 255, 255);
+				auto quad = QuadTwoTex(x0, y0, x0 + 12.0f, y0 + 32.0f, -0.5f, color);
+				vertices.insert(vertices.end(), quad.begin(), quad.end());
+			}
+			renderer.DrawFvf(kFvfTwoTex, D3DPT_TRIANGLELIST, 6, vertices.data(), sizeof(VertexTwoTex));
+		}
+
+		STATEMANAGER.SetTexture(0, nullptr);
+		STATEMANAGER.SetTexture(1, nullptr);
+		tex0->Release();
+		tex1->Release();
+	}
+
+	bool VerifyStage1AlphaChain(const render::Image& image)
+	{
+		bool ok = true;
+		const float tex0a = 200.0f / 255.0f;
+		const float tex1a = 90.0f / 255.0f;
+		const uint32_t alphas[3] = {64, 128, 191};
+		for (uint32_t op = 1; op <= 10; ++op)
+		{
+			const int col = (int)op - 1;
+			for (int row = 0; row < 3; ++row)
+			{
+				const float va = alphas[row] / 255.0f;
+				float out = 0.0f;
+				switch (op)
+				{
+					case 1: out = tex0a; break;                    // DISABLE: previous
+					case 2: out = tex1a; break;                    // SELECTARG1 texture
+					case 3: out = 1.0f - va; break;                // GL: arg1 modifier on arg2 source
+					case 4: case 5: case 6: case 9: out = tex1a * va; break;
+					case 7: case 8: out = tex1a + va; break;       // GL_ADD (no signed bias)
+					case 10: out = tex1a - va; break;
+					default: out = tex1a * va; break;
+				}
+				out = std::min(std::max(out, 0.0f), 1.0f);
+				const int x = 3 + col * 15 + 6;
+				const int y = 8 + row * 36 + 16;
+				char label[64];
+				std::snprintf(label, sizeof(label), "stage1_alpha/op%u/va%u", op, alphas[row]);
+				ok &= ProbePixel(image, label, x, y, 1.0f, 128.0f / 255.0f, 0.0f, out);
+			}
+		}
+		return ok;
+	}
 
 	// G1.2: full D3DTOP colour table (ops 1..21, 25, 26) with fixed
 	// texel/diffuse/textureFactor values, one quad per op; probes assert the
@@ -1131,6 +1216,7 @@ namespace
 		{"incremental_state", SceneIncrementalState},
 		{"incremental_overdraw", SceneIncrementalOverdraw},
 		{"specular_addcolor", SceneSpecularAddColor, VerifySpecularAddColor},
+		{"stage1_alpha_chain", SceneStage1AlphaChain, VerifyStage1AlphaChain},
 		{"texop_matrix", SceneTexOpMatrix, VerifyTexOpMatrix},
 	};
 
