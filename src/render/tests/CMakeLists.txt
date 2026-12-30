@@ -116,6 +116,13 @@ if(UNIX)
         target_include_directories(test_render_pins PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_compile_options(test_render_pins PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
         add_test(NAME render_pins COMMAND test_render_pins)
+        # Descriptor-pool churn (P1-6 B02): 1,200 texture generations across 30
+        # frames, beyond the 1,024/2,048 descriptor budget.
+        add_executable(test_render_churn test_render_churn.cpp support/Png.cpp ${_OFFSCREEN_SOURCE})
+        target_link_libraries(test_render_churn PRIVATE neoeter_render ${_GOLDEN_GL_LIBS} ZLIB::ZLIB)
+        target_include_directories(test_render_churn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_options(test_render_churn PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+        add_test(NAME render_churn COMMAND test_render_churn)
         if(NEOETER_RENDERER STREQUAL "VK")
             # Pin the software Vulkan device (lavapipe) for the golden baseline.
             set_tests_properties(render_golden PROPERTIES
@@ -144,6 +151,19 @@ if(UNIX)
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 120
             )
+            set_tests_properties(render_churn PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;OPENMT2_VK_DESC_POOL_SETS=32"
+                TIMEOUT 180
+            )
+            # Same churn under the validation layer: the descriptor pool budget
+            # (32 sets) must be recycled without any VUID (skipped without the layer).
+            add_test(NAME render_churn_validation
+                COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_validation.sh $<TARGET_FILE:test_render_churn>
+            )
+            set_tests_properties(render_churn_validation PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;OPENMT2_VK_DESC_POOL_SETS=32"
+                TIMEOUT 240 SKIP_RETURN_CODE 77
+            )
             # Swapchain presentation smoke test (hidden SDL window + VkSurfaceKHR).
             add_executable(test_vulkan_present test_vulkan_present.cpp)
             target_link_libraries(test_vulkan_present PRIVATE neoeter_render Vulkan::Vulkan SDL2::SDL2)
@@ -162,8 +182,12 @@ if(UNIX)
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 180
             )
-            set_tests_properties(render_caps render_capacity render_pins PROPERTIES
+            set_tests_properties(render_caps render_capacity render_pins render_churn PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+            )
+            set_tests_properties(render_churn PROPERTIES
+                ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 120
             )
             set_tests_properties(render_caps PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"

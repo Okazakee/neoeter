@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -714,6 +715,13 @@ namespace eterbase
 				VkDescriptorSetLayout setLayout1 = VK_NULL_HANDLE;
 				VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
 				VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+				uint32_t descriptorPoolSetBudget = 1024;
+				uint32_t poolSetsUsed = 0;
+				// Pools retired after a set-allocation failure or by the budget
+				// accounting (B02): kept alive until the recorded frame is
+				// submitted and the queue is idle, then destroyed in
+				// FlushPendingDestroy.
+				std::vector<VkDescriptorPool> pendingPools;
 				std::map<PipelineKey, VkPipeline> pipelines;
 				std::map<uint64_t, VkSampler> samplers;
 				// Descriptor sets keyed on (slot, slot generation, view epoch,
@@ -946,6 +954,97 @@ namespace eterbase
 						return false;
 					}
 					return true;
+				}
+
+				// Descriptor pool factory. The budget is 1,024 sets (one dynamic
+				// uniform buffer and up to two image descriptors each): the
+				// fixed 1,024 UBO / 2,048 image pool of the first revision.
+				// Allocations past the budget recycle the pool
+				// (RecycleDescriptorPool below). The test hook
+				// OPENMT2_VK_DESC_POOL_SETS shrinks the budget so the churn
+				// CTest can force recycles quickly.
+				uint32_t DescriptorPoolSetBudget() const
+				{
+					const char* override = std::getenv("OPENMT2_VK_DESC_POOL_SETS");
+					if (override && override[0])
+					{
+						const long value = std::strtol(override, nullptr, 10);
+						if (value >= 4 && value <= 1024)
+							return (uint32_t)value;
+					}
+					return 1024;
+				}
+
+				VkDescriptorPool CreateDescriptorPool()
+				{
+					const uint32_t budget = DescriptorPoolSetBudget();
+					VkDescriptorPoolSize poolSizes[2]{};
+					poolSizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+					poolSizes[0].descriptorCount = budget;
+					poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+					poolSizes[1].descriptorCount = budget * 2;
+					VkDescriptorPoolCreateInfo info{};
+					info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+					info.maxSets = budget;
+					info.poolSizeCount = 2;
+					info.pPoolSizes = poolSizes;
+					VkDescriptorPool pool = VK_NULL_HANDLE;
+					if (vkCreateDescriptorPool(device, &info, nullptr, &pool) != VK_SUCCESS)
+						return VK_NULL_HANDLE;
+					descriptorPoolSetBudget = budget;
+					poolSetsUsed = 0;
+					return pool;
+				}
+
+				// Descriptor sets are cached per (slot, generation, view epoch,
+				// sampler key, uniform buffer generation). Every churned texture
+				// generation, view replacement, DOF pair or uniform ring growth
+				// adds a set to the fixed-size pool, so the pool would eventually
+				// run out for good. When the budget is reached (or the driver
+				// rejects an allocation) the current pool is retired (destroyed
+				// with its sets once the recorded frame has been submitted and
+				// the queue is idle), the caches are dropped and a fresh pool is
+				// created: allocations stay bounded by the live cache plus one
+				// frame of churn (B02).
+				void RecycleDescriptorPool()
+				{
+					if (descriptorPool)
+						pendingPools.push_back(descriptorPool);
+					textureSets.clear();
+					textureSets1.clear();
+					dofSets.clear();
+					descriptorPool = CreateDescriptorPool();
+				}
+
+				VkDescriptorSet AllocateDescriptorSet(VkDescriptorSetLayout layout)
+				{
+					if (!layout) return VK_NULL_HANDLE;
+					// The budget is enforced here rather than relying on the
+					// driver to fail an over-budget allocation (lavapipe does
+					// not enforce descriptor pool limits).
+					if (!descriptorPool || poolSetsUsed >= descriptorPoolSetBudget)
+						RecycleDescriptorPool();
+					if (!descriptorPool) return VK_NULL_HANDLE;
+					VkDescriptorSet set = VK_NULL_HANDLE;
+					VkDescriptorSetAllocateInfo alloc{};
+					alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+					alloc.descriptorPool = descriptorPool;
+					alloc.descriptorSetCount = 1;
+					alloc.pSetLayouts = &layout;
+					if (vkAllocateDescriptorSets(device, &alloc, &set) == VK_SUCCESS)
+					{
+						++poolSetsUsed;
+						return set;
+					}
+					// Pool exhausted or fragmented by the driver: retire it and
+					// retry once on a fresh pool.
+					RecycleDescriptorPool();
+					if (!descriptorPool) return VK_NULL_HANDLE;
+					alloc.descriptorPool = descriptorPool;
+					if (vkAllocateDescriptorSets(device, &alloc, &set) != VK_SUCCESS)
+						return VK_NULL_HANDLE;
+					++poolSetsUsed;
+					return set;
 				}
 
 				// Per-frame rings grow instead of dropping draws when a frame
@@ -1839,13 +1938,8 @@ namespace eterbase
 														D3DTEXF_POINT, D3DTEXF_POINT, false, 0);
 					if (!sceneSampler || !depthSampler || !dofSetLayout) return VK_NULL_HANDLE;
 
-					VkDescriptorSetAllocateInfo alloc{};
-					alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-					alloc.descriptorPool = descriptorPool;
-					alloc.descriptorSetCount = 1;
-					alloc.pSetLayouts = &dofSetLayout;
-					VkDescriptorSet set = VK_NULL_HANDLE;
-					if (vkAllocateDescriptorSets(device, &alloc, &set) != VK_SUCCESS)
+					VkDescriptorSet set = AllocateDescriptorSet(dofSetLayout);
+					if (!set)
 						return VK_NULL_HANDLE;
 
 					VkDescriptorImageInfo images[2]{};
@@ -1962,13 +2056,8 @@ namespace eterbase
 					auto it = textureSets.find(key);
 					if (it != textureSets.end()) return it->second;
 
-					VkDescriptorSetAllocateInfo alloc{};
-					alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-					alloc.descriptorPool = descriptorPool;
-					alloc.descriptorSetCount = 1;
-					alloc.pSetLayouts = &setLayout;
-					VkDescriptorSet set = VK_NULL_HANDLE;
-					if (vkAllocateDescriptorSets(device, &alloc, &set) != VK_SUCCESS)
+					VkDescriptorSet set = AllocateDescriptorSet(setLayout);
+					if (!set)
 						return VK_NULL_HANDLE;
 
 					VkDescriptorBufferInfo bufferInfo{};
@@ -2008,13 +2097,8 @@ namespace eterbase
 					auto it = textureSets1.find(key);
 					if (it != textureSets1.end()) return it->second;
 
-					VkDescriptorSetAllocateInfo alloc{};
-					alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-					alloc.descriptorPool = descriptorPool;
-					alloc.descriptorSetCount = 1;
-					alloc.pSetLayouts = &setLayout1;
-					VkDescriptorSet set = VK_NULL_HANDLE;
-					if (vkAllocateDescriptorSets(device, &alloc, &set) != VK_SUCCESS)
+					VkDescriptorSet set = AllocateDescriptorSet(setLayout1);
+					if (!set)
 						return VK_NULL_HANDLE;
 
 					VkDescriptorImageInfo imageInfo{};
@@ -2439,17 +2523,8 @@ namespace eterbase
 						return false;
 					}
 
-					VkDescriptorPoolSize poolSizes[2]{};
-					poolSizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-					poolSizes[0].descriptorCount = 1024;
-					poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-					poolSizes[1].descriptorCount = 2048;
-					VkDescriptorPoolCreateInfo descriptorPoolInfo{};
-					descriptorPoolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-					descriptorPoolInfo.maxSets = 2048;
-					descriptorPoolInfo.poolSizeCount = 2;
-					descriptorPoolInfo.pPoolSizes = poolSizes;
-					if (vkCreateDescriptorPool(device, &descriptorPoolInfo, nullptr, &descriptorPool) != VK_SUCCESS)
+					descriptorPool = CreateDescriptorPool();
+					if (!descriptorPool)
 					{
 						deviceFailed = true;
 						return false;
@@ -2716,6 +2791,9 @@ namespace eterbase
 					for (VkFramebuffer fb : pendingFramebuffers)
 						vkDestroyFramebuffer(device, fb, nullptr);
 					pendingFramebuffers.clear();
+					for (VkDescriptorPool pool : pendingPools)
+						vkDestroyDescriptorPool(device, pool, nullptr);
+					pendingPools.clear();
 				}
 
 				void DestroySlot(ResourceSlot& slot)
@@ -2776,6 +2854,9 @@ namespace eterbase
 						if (imageAvailable) { vkDestroySemaphore(device, imageAvailable, nullptr); imageAvailable = VK_NULL_HANDLE; }
 						if (renderFinished) { vkDestroySemaphore(device, renderFinished, nullptr); renderFinished = VK_NULL_HANDLE; }
 						DestroyOffscreen();
+						for (VkDescriptorPool pool : pendingPools)
+							vkDestroyDescriptorPool(device, pool, nullptr);
+						pendingPools.clear();
 						if (descriptorPool) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
 						if (pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
 						if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
