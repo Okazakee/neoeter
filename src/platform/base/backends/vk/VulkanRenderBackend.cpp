@@ -2590,9 +2590,19 @@
 					(void)userData;
 					const char* level = (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
 											? "Validation Error"
-											: "Validation Warning";
-					(void)level;
-					// The layer message already carries its "Validation Error:" /\n					// "VUID-..." prefix; print it verbatim for the log greps.\n					std::fprintf(stderr, "%s\n", (data && data->pMessage) ? data->pMessage : "(no message)");
+											: (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
+												  ? "Validation Warning"
+												  : "Validation Info";
+					const char* message = (data && data->pMessage) ? data->pMessage : "(no message)";
+					const char* idName = (data && data->pMessageIdName) ? data->pMessageIdName : "";
+					// Emit every validation message (with severity and VUID/id)
+					// to stderr; run_validation.sh greps this stream (B06).
+					if (idName[0])
+						std::fprintf(stderr, "[VK] %s %s (id=%d): %s\n", level, idName,
+									 (int)(data ? data->messageIdNumber : 0), message);
+					else
+						std::fprintf(stderr, "[VK] %s: %s\n", level, message);
+					std::fflush(stderr);
 					return VK_FALSE;
 				}
 

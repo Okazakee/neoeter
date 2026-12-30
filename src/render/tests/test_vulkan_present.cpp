@@ -46,6 +46,7 @@ namespace
 			int holdSeconds = 0;
 			bool skip = false;
 			const char* fault = nullptr;
+			bool validationProbe = false;
 	};
 
 	constexpr uint32_t kBackground = 0xFF101820;
@@ -159,6 +160,8 @@ int main(int argc, char** argv)
 			options.holdSeconds = std::atoi(argv[++i]);
 		else if (std::strcmp(argv[i], "--fault") == 0 && i + 1 < argc)
 			options.fault = argv[++i];
+		else if (std::strcmp(argv[i], "--validation-probe") == 0)
+			options.validationProbe = true;
 	}
 	if (options.fault)
 		setenv("OPENMT2_VK_FAULT", options.fault, 1);
@@ -207,6 +210,17 @@ int main(int argc, char** argv)
 	{
 		std::printf("[FAIL] AttachSurface failed\n");
 		return 1;
+	}
+	if (options.validationProbe)
+	{
+		// Purpose-built validation message (B06): destroying a surface that a
+		// live swapchain still uses must make the validation layer report a
+		// VUID through the backend's debug-utils callback. The process still
+		// exits 0, so run_validation.sh can only fail if message delivery works.
+		vkDestroySurfaceKHR(instance, surface, nullptr);
+		std::printf("[info] validation probe: destroyed the in-use surface\n");
+		std::fflush(stdout);
+		return 0;
 	}
 
 	CGraphicDevice device;
