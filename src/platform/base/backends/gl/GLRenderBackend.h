@@ -82,6 +82,7 @@ namespace eterbase
 				void EnsureFramebuffer();
 				void EnsureDefaultFramebuffer();
 				void RefreshTargetValidity();
+				bool EffectiveTargetFailed();
 				void EnsureCaps() const;
 				bool EnsureDepthOfFieldProgram();
 				bool EnsureCombineProgram();
@@ -104,6 +105,12 @@ namespace eterbase
 				// Bound colour target is invalid (failed allocation): Clear and
 				// Draw return false and leave every target untouched (B04).
 				bool m_targetFailed = false;
+				// Colour-invalid state (failed allocation/upload) is preserved
+				// independently of attachment validity until an explicit
+				// successful colour rebind: a depth bind or a FBO-completeness
+				// refresh must not clear it (B04).
+				bool m_colorTargetFailed = false;
+				RenderHandle m_boundColor{0, 0};
 				uint32_t m_boundColorWidth = 0;
 				uint32_t m_boundColorHeight = 0;
 				uint32_t m_boundDepthWidth = 0;

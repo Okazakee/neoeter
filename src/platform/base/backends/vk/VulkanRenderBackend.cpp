@@ -633,6 +633,10 @@
 				TargetKind targetKind = TargetKind::Default;
 				uint32_t targetColorId = 0;
 				uint32_t targetColorGen = 0;
+				// Sticky colour-target failure (failed bind or a refused upload
+				// on the bound colour texture): persisted until an explicit
+				// successful colour rebind or the next frame (B04).
+				bool colorTargetFailed = false;
 				DepthAttach targetDepth = DepthAttach::Default;
 				uint32_t targetDepthId = 0;
 				uint32_t targetDepthGen = 0;
@@ -1487,15 +1491,22 @@
 							// The bound colour resource was destroyed: restore the default target.
 							targetKind = TargetKind::Default;
 							targetDepth = DepthAttach::Default;
+							colorTargetFailed = false;
+						}
+						else if (colorTargetFailed || slot->texture.failed)
+						{
+							// Invalid colour target, whether the failure was at
+							// bind time or on a later refused upload while the
+							// old image still exists (B04).
+							t.valid = true;
+							t.invalid = true;
+							return true;
 						}
 						else if (!slot->texture.image || !slot->texture.view ||
 								 slot->texture.width == 0 || slot->texture.height == 0)
 						{
 							t.valid = true;
-							if (slot->texture.failed)
-								t.invalid = true;
-							else
-								t.incomplete = true;
+							t.incomplete = true;
 							return true;
 						}
 						else if (slot->texture.mipLevels > 1)
@@ -1924,6 +1935,17 @@
 					if (targetKind != TargetKind::Default) return false;
 					if (presenting && swapchain && swapImageIndex < swapViews.size()) return false;
 					return !(colorImage && colorView && targetWidth > 0 && targetHeight > 0);
+				}
+
+				// A texture marked failed is invalid as a colour target; if it is
+				// the currently bound colour target the invalid state is sticky
+				// until an explicit successful colour rebind (B04).
+				void MarkTextureFailed(RenderHandle handle, TextureResource& tex)
+				{
+					tex.failed = true;
+					if (targetKind == TargetKind::Texture &&
+						targetColorId == handle.id && targetColorGen == handle.generation)
+						colorTargetFailed = true;
 				}
 
 				// The bound seam target has no storage (a never-uploaded
@@ -3278,6 +3300,7 @@
 					m_impl->EndRenderPassIfActive();
 				m_impl->targetKind = m_impl->TargetKind::Default;
 				m_impl->targetDepth = m_impl->DepthAttach::Default;
+				m_impl->colorTargetFailed = false;
 			}
 			m_impl->DestroySlot(slot);
 		}
@@ -3298,7 +3321,7 @@
 			const RenderCaps caps = Caps();
 			if (caps.maxTextureSize && (width > caps.maxTextureSize || height > caps.maxTextureSize))
 			{
-				slot->texture.failed = true;
+				m_impl->MarkTextureFailed(texture, slot->texture);
 				std::fprintf(stderr, "[VK] texture upload rejected: %ux%u exceeds maxTextureSize %u\n",
 							 width, height, caps.maxTextureSize);
 				return false;
@@ -3307,7 +3330,7 @@
 			std::vector<uint8_t> rgba;
 			if (!ConvertTextureToRgba(format, width, height, data, dataSize, rgba))
 			{
-				slot->texture.failed = true;
+				m_impl->MarkTextureFailed(texture, slot->texture);
 				std::fprintf(stderr, "[VK] unsupported texture format %u\n", (unsigned)format);
 				return false;
 			}
@@ -3338,7 +3361,7 @@
 											 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
 											 VK_IMAGE_ASPECT_COLOR_BIT, tex.image, tex.memory, tex.view))
 					{
-						tex.failed = true;
+						m_impl->MarkTextureFailed(texture, tex);
 						std::fprintf(stderr, "[VK] failed to create the texture image (%ux%u)\n", width, height);
 						return false;
 					}
@@ -3376,7 +3399,7 @@
 							tex.memory = VK_NULL_HANDLE;
 							tex.view = VK_NULL_HANDLE;
 							tex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
-							tex.failed = true;
+							m_impl->MarkTextureFailed(texture, tex);
 							// A retry creates a fresh image/view; the bump keeps
 							// any descriptor set cached for the dead view out of
 							// the cache (N04).
@@ -3403,7 +3426,7 @@
 			{
 				// Level 0 was never created (upload failure): the texture is unusable.
 				tex.hasMips = wantMips;
-				tex.failed = true;
+				m_impl->MarkTextureFailed(texture, tex);
 				return false;
 			}
 			if (!m_impl->EnsureDevice()) return false;
@@ -3425,7 +3448,7 @@
 										 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
 										 VK_IMAGE_ASPECT_COLOR_BIT, image, memory, view, mipLevels))
 				{
-					tex.failed = true;
+					m_impl->MarkTextureFailed(texture, tex);
 					std::fprintf(stderr, "[VK] failed to recreate the texture mip chain\n");
 					return false;
 				}
@@ -3434,7 +3457,7 @@
 					vkDestroyImageView(m_impl->device, view, nullptr);
 					vkDestroyImage(m_impl->device, image, nullptr);
 					vkFreeMemory(m_impl->device, memory, nullptr);
-					tex.failed = true;
+					m_impl->MarkTextureFailed(texture, tex);
 					std::fprintf(stderr, "[VK] failed to upload the texture mip chain\n");
 					return false;
 				}
@@ -3462,7 +3485,7 @@
 			// returned early and kept stale lower mips).
 			if (!m_impl->UploadLevelsToImage(tex.image, tex.layout, tex.levels, mipLevels))
 			{
-				tex.failed = true;
+				m_impl->MarkTextureFailed(texture, tex);
 				std::fprintf(stderr, "[VK] failed to reupload mip levels\n");
 				return false;
 			}
@@ -3481,6 +3504,7 @@
 		{
 			m_impl->targetKind = Impl::TargetKind::Default;
 			m_impl->targetDepth = Impl::DepthAttach::Default;
+			m_impl->colorTargetFailed = false;
 		}
 
 		void VulkanRenderBackend::BindRenderTarget(RenderHandle colorTexture)
@@ -3499,6 +3523,7 @@
 				// (B04).
 				m_impl->targetKind = Impl::TargetKind::Invalid;
 				m_impl->targetDepth = Impl::DepthAttach::None;
+				m_impl->colorTargetFailed = true;
 				return;
 			}
 			if (!slot->texture.image || !slot->texture.view ||
@@ -3509,11 +3534,13 @@
 				// documented no-op.
 				m_impl->targetKind = Impl::TargetKind::Noop;
 				m_impl->targetDepth = Impl::DepthAttach::None;
+				m_impl->colorTargetFailed = false;
 				return;
 			}
 			m_impl->targetKind = Impl::TargetKind::Texture;
 			m_impl->targetColorId = colorTexture.id;
 			m_impl->targetColorGen = colorTexture.generation;
+			m_impl->colorTargetFailed = false;
 			// Colour rebind detaches the depth attachment (GL/GLES contract).
 			m_impl->targetDepth = Impl::DepthAttach::None;
 		}
@@ -3756,6 +3783,7 @@ if (!width || !height) return false;
 			// Every frame starts on the default target (backbuffer/swapchain).
 			m_impl->targetKind = Impl::TargetKind::Default;
 			m_impl->targetDepth = Impl::DepthAttach::Default;
+			m_impl->colorTargetFailed = false;
 			if (!m_impl->swapchain) return true;
 			// A window resize changes the surface's current extent: recreate the
 			// swapchain before acquiring, not only when acquire reports it. The

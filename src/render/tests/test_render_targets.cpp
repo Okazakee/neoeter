@@ -158,15 +158,30 @@ int main()
 	IRenderBackend& backend = Platform_GetRenderBackend();
 	TEST_ASSERT(d3d != nullptr);
 
+	// Capture a known default-target content for the byte-unchanged checks.
+	SetupState(renderer, kWidth, kHeight);
+	d3d->SetRenderTarget(0, nullptr);
+	STATEMANAGER.BeginScene();
+	TEST_ASSERT(SUCCEEDED(d3d->Clear(0, nullptr, D3DCLEAR_TARGET, kBackground, 1.0f, 0)));
+	{
+		const std::vector<Vertex> marker = Quad(8.0f, 8.0f, 40.0f, 32.0f, -0.5f, kTargetB);
+		d3d->SetFVF(kFvf);
+		TEST_ASSERT(SUCCEEDED(d3d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, marker.data(),
+											   (UINT)sizeof(Vertex))));
+	}
+	STATEMANAGER.EndScene();
+	render::Image defaultBefore;
+	TEST_ASSERT(CaptureDefault(&target, defaultBefore, error));
+
 	// Reference target A (32x32 RT): clear to kTargetA, draw a marker.
 	LPDIRECT3DTEXTURE9 rtA = nullptr;
 	LPDIRECT3DSURFACE9 surfA = nullptr;
 	TEST_ASSERT(SUCCEEDED(D3DXCreateTexture(d3d, 32, 32, 1, 0, D3DFMT_A8R8G8B8,
-											D3DPOOL_DEFAULT, &rtA)) && rtA);
+									D3DPOOL_DEFAULT, &rtA)) && rtA);
 	TEST_ASSERT(SUCCEEDED(rtA->GetSurfaceLevel(0, &surfA)) && surfA);
-	d3d->SetRenderTarget(0, surfA);
 	SetupState(renderer, 32, 32);
 	STATEMANAGER.BeginScene();
+	d3d->SetRenderTarget(0, surfA);
 	TEST_ASSERT(SUCCEEDED(d3d->Clear(0, nullptr, D3DCLEAR_TARGET, kTargetA, 1.0f, 0)));
 	{
 		const std::vector<Vertex> q = Quad(4.0f, 4.0f, 20.0f, 20.0f, -0.5f, kDrawColor);
@@ -195,6 +210,7 @@ int main()
 						"storage-less no-op target Draw must succeed untouched");
 		backend.Destroy(empty);
 		d3d->SetRenderTarget(0, surfA);
+		TEST_ASSERT(ProbeTarget(backend));
 		std::vector<uint32_t> after;
 		TEST_ASSERT(ReadTarget(backend, 32, 32, after));
 		TEST_ASSERT_MSG(HashPixels(after) == baselineHash,
@@ -204,7 +220,8 @@ int main()
 	}
 
 	// 2. Failed allocation bound as a colour target: invalid target, fail
-	// Clear/Draw and keep target A unchanged.
+	// Clear/Draw and keep target A unchanged. The invalid colour state must
+	// survive a compatible depth bind (B04).
 	{
 		STATEMANAGER.BeginScene();
 		d3d->SetRenderTarget(0, surfA);
@@ -228,13 +245,95 @@ int main()
 		TEST_ASSERT_MSG(FAILED(d3d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, q.data(),
 													(UINT)sizeof(Vertex))),
 						"Draw on a failed-allocation target must fail");
+
+		// B04 witness: a valid, size-compatible depth bind must not clear the
+		// failed colour state (old colour attachment is still the valid one).
+		const RenderHandle depthTex = backend.CreateDepthTexture(32, 32);
+		TEST_ASSERT_MSG(depthTex.IsValid(), "valid depth texture must be created");
+		backend.BindDepthTexture(depthTex);
+		TEST_ASSERT_MSG(!backend.Clear(D3DCLEAR_TARGET, 0xFFFF00FFu, 1.0f, 0),
+						"Clear after a depth-texture bind on a failed colour target must fail");
+		TEST_ASSERT_MSG(FAILED(d3d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, q.data(),
+													(UINT)sizeof(Vertex))),
+						"Draw after a depth-texture bind on a failed colour target must fail");
+		const RenderHandle depthStencil = backend.CreateDepthStencil(32, 32);
+		TEST_ASSERT_MSG(depthStencil.IsValid(), "valid depth-stencil must be created");
+		backend.BindDepthStencil(depthStencil);
+		TEST_ASSERT_MSG(!backend.Clear(D3DCLEAR_TARGET, 0xFFFF00FFu, 1.0f, 0),
+						"Clear after a depth-stencil bind on a failed colour target must fail");
+		TEST_ASSERT_MSG(FAILED(d3d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, q.data(),
+													(UINT)sizeof(Vertex))),
+						"Draw after a depth-stencil bind on a failed colour target must fail");
+		backend.Destroy(depthStencil);
+		backend.Destroy(depthTex);
+
 		backend.Destroy(failed);
 		d3d->SetRenderTarget(0, surfA);
+		TEST_ASSERT(ProbeTarget(backend));
 		std::vector<uint32_t> after;
 		TEST_ASSERT(ReadTarget(backend, 32, 32, after));
 		TEST_ASSERT_MSG(HashPixels(after) == baselineHash,
 						"failed-allocation target must not modify another target");
 		std::printf("[info] %s failed_allocation kept target hash=0x%08x\n", rendererTag, HashPixels(after));
+
+		// The default target must be byte-unchanged as well.
+		d3d->SetRenderTarget(0, nullptr);
+		SetupState(renderer, kWidth, kHeight);
+		TEST_ASSERT(ProbeTarget(backend));
+		render::Image defaultAfter;
+		TEST_ASSERT(CaptureDefault(&target, defaultAfter, error));
+		TEST_ASSERT_MSG(defaultAfter.rgba == defaultBefore.rgba,
+						"failed colour target with depth bind must not change the default target");
+		std::printf("[info] %s failed_allocation depth_bind default untouched\n", rendererTag);
+		d3d->SetRenderTarget(0, surfA);
+		STATEMANAGER.EndScene();
+	}
+
+	// 2b. A bound colour texture whose later upload is refused must become an
+	// invalid target even though its previous image still exists (B04).
+	{
+		STATEMANAGER.BeginScene();
+		d3d->SetRenderTarget(0, surfA);
+		SetupState(renderer, 32, 32);
+		const RenderHandle live = backend.CreateTexture();
+		std::vector<uint8_t> px((size_t)32 * 32 * 4, 0x40);
+		TEST_ASSERT(backend.UploadTextureLevel(live, 0, D3DFMT_A8R8G8B8, 32, 32, px.data(), px.size()));
+		TEST_ASSERT(backend.FinalizeTexture(live, 0));
+		backend.BindRenderTarget(live);
+		TEST_ASSERT_MSG(backend.Clear(D3DCLEAR_TARGET, 0xFF404040u, 1.0f, 0),
+						"valid live texture target must clear");
+		std::vector<uint32_t> liveBefore;
+		TEST_ASSERT(ReadTarget(backend, 32, 32, liveBefore));
+		const uint32_t liveHash = HashPixels(liveBefore);
+		const RenderCaps caps = backend.Caps();
+		const uint32_t tooBig = caps.maxTextureSize ? caps.maxTextureSize * 2 + 1 : 0;
+		bool refused = false;
+		if (tooBig > 0)
+		{
+			std::vector<uint8_t> data((size_t)tooBig * 4, 0x80);
+			refused = !backend.UploadTextureLevel(live, 0, D3DFMT_A8R8G8B8, tooBig, 1,
+												  data.data(), data.size());
+		}
+		TEST_ASSERT_MSG(refused, "later oversize upload must be refused");
+		TEST_ASSERT_MSG(!backend.Clear(D3DCLEAR_TARGET, 0xFFFF00FFu, 1.0f, 0),
+						"Clear after a refused upload on the bound colour target must fail");
+		const std::vector<Vertex> q = Quad(0.0f, 0.0f, 32.0f, 32.0f, -0.5f, 0xFF00FF00u);
+		d3d->SetFVF(kFvf);
+		TEST_ASSERT_MSG(FAILED(d3d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, q.data(),
+													(UINT)sizeof(Vertex))),
+						"Draw after a refused upload on the bound colour target must fail");
+		std::vector<uint32_t> liveAfter;
+		TEST_ASSERT(ReadTarget(backend, 32, 32, liveAfter));
+		TEST_ASSERT_MSG(HashPixels(liveAfter) == liveHash,
+						"refused upload on the bound colour target must not change its pixels");
+		std::printf("[info] %s refused_late_upload kept target hash=0x%08x\n", rendererTag, liveHash);
+		backend.Destroy(live);
+		d3d->SetRenderTarget(0, surfA);
+		TEST_ASSERT(ProbeTarget(backend));
+		std::vector<uint32_t> after;
+		TEST_ASSERT(ReadTarget(backend, 32, 32, after));
+		TEST_ASSERT_MSG(HashPixels(after) == baselineHash,
+						"refused-upload target must not modify another target");
 		STATEMANAGER.EndScene();
 	}
 
@@ -367,6 +466,44 @@ int main()
 		std::printf("[info] %s failed_bind default target untouched\n", rendererTag);
 		surfHuge->Release();
 		huge->Release();
+	}
+
+	// 5. Explicit successful colour rebind restores the target after a failed
+	// colour bind plus valid depth bind (green witness for B04).
+	{
+		STATEMANAGER.BeginScene();
+		d3d->SetRenderTarget(0, surfA);
+		SetupState(renderer, 32, 32);
+		const RenderCaps caps = backend.Caps();
+		const uint32_t tooBig = caps.maxTextureSize ? caps.maxTextureSize * 2 + 1 : 0;
+		const RenderHandle failed = backend.CreateTexture();
+		bool uploadOk = true;
+		if (tooBig > 0)
+		{
+			std::vector<uint8_t> data((size_t)tooBig * 4, 0x80);
+			uploadOk = backend.UploadTextureLevel(failed, 0, D3DFMT_A8R8G8B8, tooBig, 1,
+												  data.data(), data.size());
+		}
+		TEST_ASSERT_MSG(!uploadOk, "oversize upload must be rejected");
+		backend.BindRenderTarget(failed);
+		const RenderHandle depth = backend.CreateDepthTexture(32, 32);
+		TEST_ASSERT(depth.IsValid());
+		backend.BindDepthTexture(depth);
+		TEST_ASSERT_MSG(!backend.Clear(D3DCLEAR_TARGET, 0xFFFF00FFu, 1.0f, 0),
+						"Clear after failed colour bind + depth bind must fail");
+		backend.Destroy(depth);
+		backend.Destroy(failed);
+		d3d->SetRenderTarget(0, surfA);
+		SetupState(renderer, 32, 32);
+		TEST_ASSERT_MSG(backend.Clear(D3DCLEAR_TARGET, kTargetA, 1.0f, 0),
+						"Clear after a valid colour rebind must succeed");
+		std::vector<uint32_t> restored;
+		TEST_ASSERT(ReadTarget(backend, 32, 32, restored));
+		TEST_ASSERT_MSG(restored[0] == kTargetA,
+						"valid colour rebind must clear the rebound target");
+		std::printf("[info] %s rebind_restore pixel=0x%08x hash=0x%08x\n", rendererTag,
+					restored[0], HashPixels(restored));
+		STATEMANAGER.EndScene();
 	}
 
 	surfA->Release();

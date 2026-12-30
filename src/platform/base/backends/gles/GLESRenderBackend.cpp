@@ -1076,6 +1076,8 @@ void main()
 			EnsureDefaultFramebuffer();
 			m_targetNoop = false;
 			m_targetFailed = false;
+			m_colorTargetFailed = false;
+			m_boundColor = RenderHandle{0, 0};
 			m_boundColorWidth = m_boundColorHeight = 0;
 			m_boundDepthWidth = m_boundDepthHeight = 0;
 			glBindFramebuffer(GL_FRAMEBUFFER, m_defaultFramebuffer);
@@ -1091,17 +1093,21 @@ void main()
 				return;
 			}
 
+			m_boundColor = colorTexture;
 			if (slot->uploadFailed)
 			{
 				// Failed allocation: invalid target, not the no-op target and
-				// not the default target (B04).
-				m_targetFailed = true;
+				// not the default target. The invalid colour state persists
+				// across depth binds until a successful colour rebind (B04).
+				m_targetFailed = false;
+				m_colorTargetFailed = true;
 				m_targetNoop = false;
 				return;
 			}
 
 			EnsureFramebuffer();
 			m_targetFailed = false;
+			m_colorTargetFailed = false;
 			m_targetNoop = slot->glName == 0; // no storage yet: documented no-op target
 			m_boundColorWidth = slot->width;
 			m_boundColorHeight = slot->height;
@@ -1127,6 +1133,22 @@ void main()
 			if (!m_targetFailed && m_boundColorWidth && m_boundDepthWidth &&
 				(m_boundColorWidth != m_boundDepthWidth || m_boundColorHeight != m_boundDepthHeight))
 				m_targetFailed = true;
+		}
+
+		// Colour-target invalidity is independent of attachment validity:
+		// m_colorTargetFailed stays set through depth binds and FBO refreshes,
+		// and a bound colour texture whose later upload was refused is invalid
+		// even though its old image may still exist (B04).
+		bool GLESRenderBackend::EffectiveTargetFailed()
+		{
+			if (m_colorTargetFailed || m_targetFailed) return true;
+			const ResourceSlot* slot = Lookup(m_boundColor, ResourceKind::Texture);
+			if (slot && slot->uploadFailed)
+			{
+				m_colorTargetFailed = true;
+				return true;
+			}
+			return false;
 		}
 
 		void GLESRenderBackend::BindDepthStencil(RenderHandle depthStencil)
@@ -1282,9 +1304,9 @@ void main()
 		}
 
 		bool GLESRenderBackend::PostProcessDepthOfField(RenderHandle colorTexture, RenderHandle depthTexture,
-														const DepthOfFieldParams& params, uint32_t width, uint32_t height)
+																const DepthOfFieldParams& params, uint32_t width, uint32_t height)
 		{
-			if (m_targetFailed) return false;
+			if (EffectiveTargetFailed()) return false;
 			EnsureDefaultFramebuffer();
 			if (!EnsureDepthOfFieldProgram()) return false;
 
@@ -1370,7 +1392,7 @@ void main()
 		{
 			DrainGLErrors("Clear");
 			EnsureDefaultFramebuffer();
-			if (m_targetFailed)
+			if (EffectiveTargetFailed())
 				return false;
 			if (m_targetNoop)
 				return true;
@@ -1904,7 +1926,7 @@ void main()
 
 		bool GLESRenderBackend::DrawOnce(const DrawCall& call, const RenderState& state, bool writeAlpha)
 		{
-			if (m_targetFailed)
+			if (EffectiveTargetFailed())
 				return false;
 			if (m_targetNoop)
 				return true;

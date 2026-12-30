@@ -1380,6 +1380,8 @@ void main()
 			EnsureDefaultFramebuffer();
 			m_targetNoop = false;
 			m_targetFailed = false;
+			m_colorTargetFailed = false;
+			m_boundColor = RenderHandle{0, 0};
 			m_boundColorWidth = m_boundColorHeight = 0;
 			m_boundDepthWidth = m_boundDepthHeight = 0;
 			glBindFramebuffer(GL_FRAMEBUFFER, m_defaultFramebuffer);
@@ -1395,19 +1397,24 @@ void main()
 				return;
 			}
 
+			m_boundColor = colorTexture;
 			if (slot->uploadFailed)
 			{
 				// A recognised texture whose allocation/upload failed: the
 				// target is invalid (not the intentional storage-less no-op
 				// and not the default target). Clear/Draw return false and
-				// leave every framebuffer untouched (B04).
-				m_targetFailed = true;
+				// leave every framebuffer untouched; the invalid colour state
+				// persists across depth binds until a successful colour rebind
+				// (B04).
+				m_targetFailed = false;
+				m_colorTargetFailed = true;
 				m_targetNoop = false;
 				return;
 			}
 
 			EnsureFramebuffer();
 			m_targetFailed = false;
+			m_colorTargetFailed = false;
 			m_targetNoop = slot->glName == 0; // no storage yet: documented no-op target
 			m_boundColorWidth = slot->width;
 			m_boundColorHeight = slot->height;
@@ -1434,6 +1441,22 @@ void main()
 			if (!m_targetFailed && m_boundColorWidth && m_boundDepthWidth &&
 				(m_boundColorWidth != m_boundDepthWidth || m_boundColorHeight != m_boundDepthHeight))
 				m_targetFailed = true;
+		}
+
+		// Colour-target invalidity is independent of attachment validity:
+		// m_colorTargetFailed stays set through depth binds and FBO refreshes,
+		// and a bound colour texture whose later upload was refused is invalid
+		// even though its old image may still exist (B04).
+		bool GLRenderBackend::EffectiveTargetFailed()
+		{
+			if (m_colorTargetFailed || m_targetFailed) return true;
+			const ResourceSlot* slot = Lookup(m_boundColor, ResourceKind::Texture);
+			if (slot && slot->uploadFailed)
+			{
+				m_colorTargetFailed = true;
+				return true;
+			}
+			return false;
 		}
 
 		void GLRenderBackend::BindDepthStencil(RenderHandle depthStencil)
@@ -1680,7 +1703,7 @@ void main()
 													  const DepthOfFieldParams& params,
 													  uint32_t width, uint32_t height)
 		{
-			if (m_targetFailed) return false;
+			if (EffectiveTargetFailed()) return false;
 			EnsureDefaultFramebuffer();
 			if (!EnsureDepthOfFieldProgram()) return false;
 			DrainGLErrors("PostProcessDepthOfField");
@@ -1807,7 +1830,7 @@ void main()
 			// reports only what this clear raised (B04).
 			DrainGLErrors("Clear");
 			EnsureDefaultFramebuffer();
-			if (m_targetFailed)
+			if (EffectiveTargetFailed())
 				return false;
 			// Bound target has no storage: the clear is a documented no-op.
 			if (m_targetNoop)
@@ -2401,7 +2424,7 @@ void main()
 			{
 				// Invalid bound target (failed allocation): fail the draw
 				// instead of drawing somewhere else (B04).
-				if (m_targetFailed)
+				if (EffectiveTargetFailed())
 					return false;
 				// Bound target has no storage: the draw is the documented no-op.
 				if (m_targetNoop)
