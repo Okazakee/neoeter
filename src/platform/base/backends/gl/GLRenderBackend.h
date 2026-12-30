@@ -123,6 +123,15 @@ namespace eterbase
 				int m_cTex1 = -1;
 				int m_cFogColor = -1;
 				int m_cFogParams = -1;
+				int m_cProjInv = -1;
+				int m_cViewport = -1;
+				int m_cFogRange = -1;
+				int m_cDepthZeroToOne = -1;
+				bool m_depthZeroToOne = false;
+				int32_t m_viewportX = 0;
+				int32_t m_viewportY = 0;
+				uint32_t m_viewportW = 0;
+				uint32_t m_viewportH = 0;
 				bool m_combineFailureLogged = false;
 		};
 

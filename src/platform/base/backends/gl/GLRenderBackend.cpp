@@ -149,6 +149,14 @@ uniform vec4 uStage1A;
 uniform vec4 uTexFactor;
 uniform vec4 uFogColor;
 uniform vec4 uFogParams; // x start, y end, z density, w fog mode (0 off, 1 linear, 2 exp, 3 exp2)
+// Portable fog input (B03): eye-space depth reconstructed from the same
+// projection matrix the fixed transform uses, never gl_FogFragCoord (which
+// the native Mesa 26.3.2 llvmpipe stack returns unfogged for a fragment
+// shader over the fixed-function vertex pipeline).
+uniform mat4 uProjInv;
+uniform vec4 uViewport; // x, y, width, height
+uniform float uFogRange; // 1 range fog (radial eye distance), 0 fragment depth
+uniform float uDepthZeroToOne; // 1 when clip depth is [0,1] (ARB_clip_control, as the client)
 
 vec4 ArgSource(int arg, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
 {
@@ -239,6 +247,18 @@ float FogFactor(float c)
 	return clamp(exp(-(d * d)), 0.0, 1.0);
 }
 
+float FogCoordFromDepth()
+{
+	vec2 ndc = ((gl_FragCoord.xy - uViewport.xy) / max(uViewport.zw, vec2(1.0))) * 2.0 - 1.0;
+	// D3D-style clip depth [0,1] (ARB_clip_control, used by the client and
+	// the harness) puts gl_FragCoord.z directly in NDC range; plain GL
+	// maps NDC [-1,1] to [0,1].
+	float ndcZ = uDepthZeroToOne > 0.5 ? gl_FragCoord.z : gl_FragCoord.z * 2.0 - 1.0;
+	vec4 eyeH = uProjInv * vec4(ndc, ndcZ, 1.0);
+	vec3 eye = eyeH.xyz / eyeH.w;
+	return uFogRange > 0.5 ? length(eye) : abs(eye.z);
+}
+
 void main()
 {
 	vec4 primary = gl_Color;
@@ -267,7 +287,7 @@ void main()
 	}
 	vec3 color = current.rgb;
 	if (uFogParams.w > 0.5)
-		color = mix(uFogColor.rgb, color, FogFactor(gl_FogFragCoord));
+		color = mix(uFogColor.rgb, color, FogFactor(FogCoordFromDepth()));
 	gl_FragColor = vec4(color, current.a);
 }
 )GLSL";
@@ -1567,6 +1587,19 @@ void main()
 			m_cTex1 = glGetUniformLocation(program, "uTex1");
 			m_cFogColor = glGetUniformLocation(program, "uFogColor");
 			m_cFogParams = glGetUniformLocation(program, "uFogParams");
+			m_cProjInv = glGetUniformLocation(program, "uProjInv");
+			m_cViewport = glGetUniformLocation(program, "uViewport");
+			m_cFogRange = glGetUniformLocation(program, "uFogRange");
+			m_cDepthZeroToOne = glGetUniformLocation(program, "uDepthZeroToOne");
+			// Clip depth mode: the client and the harness enable
+			// ARB_clip_control ZERO_TO_ONE (D3D-style depth). Query the
+			// current mode; unsupported contexts leave the GL default.
+			GLint clipDepthMode = 0x935E; // GL_NEGATIVE_ONE_TO_ONE
+			DrainGLErrors("EnsureCombineProgram/clip");
+			glGetIntegerv(0x935D /* GL_CLIP_DEPTH_MODE */, &clipDepthMode);
+			if (glGetError() != GL_NO_ERROR)
+				clipDepthMode = 0x935E;
+			m_depthZeroToOne = clipDepthMode == 0x935F; // GL_ZERO_TO_ONE
 			glUseProgram(program);
 			glUniform1i(m_cTex0, 0);
 			glUniform1i(m_cTex1, 1);
@@ -1691,6 +1724,10 @@ void main()
 
 		void GLRenderBackend::SetViewport(int32_t x, int32_t y, uint32_t width, uint32_t height)
 		{
+			m_viewportX = x;
+			m_viewportY = y;
+			m_viewportW = width;
+			m_viewportH = height;
 			glViewport(x, y, (GLsizei)width, (GLsizei)height);
 		}
 
@@ -2261,6 +2298,23 @@ void main()
 				glUniform4fv(m_cTexFactor, 1, texFactor);
 				glUniform4fv(m_cFogColor, 1, fogColor);
 				glUniform4fv(m_cFogParams, 1, fogParams);
+				GLfloat currentProj[16];
+				glGetFloatv(GL_PROJECTION_MATRIX, currentProj);
+				D3DXMATRIX projMat;
+				std::memcpy(&projMat, currentProj, sizeof(projMat));
+				D3DXMATRIX invProj;
+				GLfloat invProjData[16] = {};
+				if (D3DXMatrixInverse(&invProj, nullptr, &projMat))
+				{
+					std::memcpy(invProjData, &invProj, sizeof(invProjData));
+					glUniformMatrix4fv(m_cProjInv, 1, GL_FALSE, invProjData);
+				}
+				const float vpW = m_viewportW ? (float)m_viewportW : (float)state.viewportWidth;
+				const float vpH = m_viewportH ? (float)m_viewportH : (float)state.viewportHeight;
+				glUniform4f(m_cViewport, (float)m_viewportX, (float)m_viewportY, vpW, vpH);
+				const bool rangeFogShader = state.rangeFogEnable && state.fogTableMode == D3DFOG_NONE;
+				glUniform1f(m_cFogRange, rangeFogShader ? 1.0f : 0.0f);
+				glUniform1f(m_cDepthZeroToOne, m_depthZeroToOne ? 1.0f : 0.0f);
 			}
 			else
 			{
