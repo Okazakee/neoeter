@@ -47,6 +47,9 @@
 				uint64_t g_teardownDeviceLost = 0;
 				uint64_t g_teardownUnproven = 0;
 				size_t g_teardownPendingRemaining = 0;
+				// Pending-destroy (quarantine) items actually retired by a
+				// proven wait, accumulated across backend instances (B05).
+				uint64_t g_quarantineRetired = 0;
 
 // Per-frame ring capacity: a measured in-game frame peaks at 2020
 			// uniform slots and 15.5 MiB of vertex/index data once the map has
@@ -627,6 +630,12 @@
 				bool completionUnproven = false;
 				uint64_t oneTimeBuffersFreed = 0;
 				uint64_t oneTimeBuffersLeaked = 0;
+				// Upload staging activity (B05 witnesses): copies into the
+				// staging buffer, staging creations/replacements, one-time
+				// submissions issued.
+				uint64_t uploadStagingWrites = 0;
+				uint64_t uploadStagingReallocs = 0;
+				uint64_t oneTimeSubmits = 0;
 
 				RenderCaps caps{};
 				bool capsLoaded = false;
@@ -981,8 +990,13 @@
 					vkCmdPipelineBarrier(commandBuffer, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 				}
 
-				bool SubmitOneTime(const std::function<void(VkCommandBuffer)>& record)
+				bool SubmitOneTime(const std::function<void(VkCommandBuffer)>& record,
+								   bool uploadWork = false)
 				{
+					// Terminal latch (B05.1): never allocate or submit anything
+					// while completion is unproven or the frame failed.
+					if (TerminalLatched("SubmitOneTime"))
+						return false;
 					VkCommandBufferAllocateInfo alloc{};
 					alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
 					alloc.commandPool = commandPool;
@@ -1009,11 +1023,14 @@
 					submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 					submit.commandBufferCount = 1;
 					submit.pCommandBuffers = &oneTime;
+					++oneTimeSubmits;
 					const VkResult result = vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE);
 					VkResult waitResult = VK_SUCCESS;
 					if (result == VK_SUCCESS)
 						waitResult = vkQueueWaitIdle(queue);
-					if (result == VK_SUCCESS && waitResult == VK_SUCCESS && VkFault("onetime_wait"))
+					if (result == VK_SUCCESS && waitResult == VK_SUCCESS &&
+						((uploadWork && VkFault("upload_wait")) ||
+						 (!uploadWork && VkFault("onetime_wait"))))
 					{
 						std::fprintf(stderr, "[VK] one-time submission wait failed (fault injected)\n");
 						waitResult = VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -1916,6 +1933,17 @@
 				{
 					if (!frameFailed) return false;
 					std::fprintf(stderr, "[VK] %s blocked: previous frame failure latched\n", where);
+					return true;
+				}
+
+				// Terminal failure latch (B05.1): while completion is unproven
+				// or a frame failed, no upload/finalize/one-time submission may
+				// touch staging storage, the queue or report success.
+				bool TerminalLatched(const char* where) const
+				{
+					if (!completionUnproven && !frameFailed)
+						return false;
+					std::fprintf(stderr, "[VK] %s rejected: terminal failure latched (B05)\n", where);
 					return true;
 				}
 
@@ -3010,9 +3038,11 @@
 
 				bool UploadToImage(VkImage image, uint32_t width, uint32_t height, const void* data, size_t size)
 				{
+					if (TerminalLatched("UploadToImage")) return false;
 					if (size < (size_t)width * height * 4) return false;
 					if (!EnsureUploadBuffer(size)) return false;
 					std::memcpy(uploadMapped, data, size);
+					++uploadStagingWrites;
 					const bool ok = SubmitOneTime([&](VkCommandBuffer c) {
 						CmdTransition(c, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
 									  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -3026,7 +3056,7 @@
 									  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
 									  VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
 									  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-					});
+					}, true);
 					return ok;
 				}
 
@@ -3036,6 +3066,7 @@
 										 const std::vector<TextureResource::Level>& levels,
 										 uint32_t mipLevels)
 				{
+					if (TerminalLatched("UploadLevelsToImage")) return false;
 					if (levels.empty()) return false;
 					size_t total = 0;
 					for (const auto& level : levels)
@@ -3049,6 +3080,7 @@
 						if (level.level >= mipLevels) continue;
 						std::memcpy(static_cast<uint8_t*>(uploadMapped) + offset, level.rgba.data(),
 									level.rgba.size());
+						++uploadStagingWrites;
 						VkBufferImageCopy region{};
 						region.bufferOffset = offset;
 						region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -3077,11 +3109,15 @@
 									  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
 									  VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
 									  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, mipLevels);
-					});
+					}, true);
 				}
 
 				bool EnsureUploadBuffer(VkDeviceSize size)
 				{
+					// The staging buffer may still be the source of an in-flight
+					// upload when completion is unproven: never reuse or free it
+					// (B05.1).
+					if (TerminalLatched("EnsureUploadBuffer")) return false;
 					if (uploadBuffer && uploadSize >= size) return true;
 					if (uploadBuffer)
 					{
@@ -3094,6 +3130,7 @@
 						uploadSize = 0;
 					}
 					uploadSize = std::max<VkDeviceSize>(size, 1u << 20);
+					++uploadStagingReallocs;
 					return CreateBuffer(uploadSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, uploadBuffer, uploadMemory,
 										&uploadMapped);
 				}
@@ -3144,6 +3181,10 @@
 				{
 					pendingDestroyFlushed += pendingDestroy.size() + pendingBuffers.size() +
 											 pendingFramebuffers.size() + pendingPools.size();
+					// Quarantined view/image/memory items retired by this proven
+					// wait (B05.2). Static so teardown tests can observe it after
+					// the backend instance is gone.
+					g_quarantineRetired += pendingDestroy.size();
 					for (const PendingDestroy& item : pendingDestroy)
 					{
 						if (item.view) vkDestroyImageView(device, item.view, nullptr);
@@ -3345,6 +3386,36 @@
 			return m_impl ? m_impl->oneTimeBuffersFreed : 0;
 		}
 
+		size_t VulkanRenderBackend::QuarantinePendingCount() const
+		{
+			return m_impl ? m_impl->pendingDestroy.size() : 0;
+		}
+
+		uint64_t VulkanRenderBackend::QuarantineRetiredCount()
+		{
+			return g_quarantineRetired;
+		}
+
+		uint64_t VulkanRenderBackend::UploadStagingWriteCount() const
+		{
+			return m_impl ? m_impl->uploadStagingWrites : 0;
+		}
+
+		uint64_t VulkanRenderBackend::UploadStagingReallocCount() const
+		{
+			return m_impl ? m_impl->uploadStagingReallocs : 0;
+		}
+
+		uintptr_t VulkanRenderBackend::UploadStagingBufferHandle() const
+		{
+			return m_impl ? reinterpret_cast<uintptr_t>(m_impl->uploadBuffer) : 0;
+		}
+
+		uint64_t VulkanRenderBackend::OneTimeSubmitCount() const
+		{
+			return m_impl ? m_impl->oneTimeSubmits : 0;
+		}
+
 		uint64_t VulkanRenderBackend::TeardownNormalCount()
 		{
 			return g_teardownNormal;
@@ -3479,6 +3550,8 @@
 													 uint32_t width, uint32_t height, const void* data,
 													 size_t dataSize)
 		{
+			if (m_impl->TerminalLatched("UploadTextureLevel"))
+				return false;
 			ResourceSlot* slot = m_impl->Lookup(texture, ResourceKind::Texture);
 			if (!slot || !data || dataSize == 0 || !m_impl->EnsureDevice())
 			{
@@ -3557,20 +3630,14 @@
 						if (!m_impl->UploadToImage(tex.image, stored.width, stored.height,
 												   stored.rgba.data(), stored.rgba.size()))
 						{
-							// Honest failure: do not leave an uninitialised image behind.
-							// With unproven completion the image may still be the
-							// destination of the in-flight upload (B05): leak it
-							// instead of releasing an in-flight object.
-							if (!m_impl->completionUnproven)
-							{
-								m_impl->DropFramebuffersForView(tex.view);
-								VkImageView view = tex.view;
-								VkImage image = tex.image;
-								VkDeviceMemory memory = tex.memory;
-								if (view) vkDestroyImageView(m_impl->device, view, nullptr);
-								if (image) vkDestroyImage(m_impl->device, image, nullptr);
-								if (memory) vkFreeMemory(m_impl->device, memory, nullptr);
-							}
+							// Honest failure: do not leave an uninitialised image
+							// behind. The destination stays owned in the quarantine
+							// (pending-destroy) list until a later proven wait
+							// retires it: with unproven completion the in-flight
+							// upload may still read or write it (B05.2).
+							m_impl->DropFramebuffersForView(tex.view);
+							if (tex.view || tex.image || tex.memory)
+								m_impl->pendingDestroy.push_back({tex.view, tex.image, tex.memory});
 							tex.image = VK_NULL_HANDLE;
 							tex.memory = VK_NULL_HANDLE;
 							tex.view = VK_NULL_HANDLE;
@@ -3580,7 +3647,7 @@
 							// any descriptor set cached for the dead view out of
 							// the cache (N04).
 							tex.viewEpoch += 1;
-							std::fprintf(stderr, "[VK] texture upload command failed\n");
+							std::fprintf(stderr, "[VK] texture upload command failed (destination quarantined)\n");
 							return false;
 						}
 						tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -3594,6 +3661,8 @@
 
 		bool VulkanRenderBackend::FinalizeTexture(RenderHandle texture, uint32_t maxLevel)
 		{
+			if (m_impl->TerminalLatched("FinalizeTexture"))
+				return false;
 			ResourceSlot* slot = m_impl->Lookup(texture, ResourceKind::Texture);
 			if (!slot) return false;
 			TextureResource& tex = slot->texture;
@@ -3630,16 +3699,13 @@
 				}
 				if (!m_impl->UploadLevelsToImage(image, VK_IMAGE_LAYOUT_UNDEFINED, tex.levels, mipLevels))
 				{
-					// Unproven completion: the new image may still be the
-					// destination of the in-flight upload (B05); leak it.
-					if (!m_impl->completionUnproven)
-					{
-						vkDestroyImageView(m_impl->device, view, nullptr);
-						vkDestroyImage(m_impl->device, image, nullptr);
-						vkFreeMemory(m_impl->device, memory, nullptr);
-					}
+					// The fresh mip destination stays owned in the quarantine
+					// until a proven wait retires it (B05.2); the previous image
+					// remains owned by the slot.
+					if (view || image || memory)
+						m_impl->pendingDestroy.push_back({view, image, memory});
 					m_impl->MarkTextureFailed(texture, tex);
-					std::fprintf(stderr, "[VK] failed to upload the texture mip chain\n");
+					std::fprintf(stderr, "[VK] failed to upload the texture mip chain (destination quarantined)\n");
 					return false;
 				}
 				// The old image may still be referenced by a recorded command buffer.

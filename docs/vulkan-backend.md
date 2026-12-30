@@ -185,12 +185,21 @@ the validation layer.
   drain, acquire (non-OUT_OF_DATE), record, recreate or present latches
   `frameFailed`: every later BeginFrame/Clear/Draw/Readback/Present returns
   false until teardown, and pending resources are destroyed only after a
-  successful queue wait. An out-of-date acquire recreates the swapchain and
-  retries; a post-acquire recording failure consumes `imageAvailable` with an
-  empty submit, waits, marks the swapchain dirty and recovers; `RecreateSwapchain`
-  checks `vkDeviceWaitIdle`. The in-process fault hooks `OPENMT2_VK_FAULT`
-  (`drain_wait`, `present_wait`, `acquire_out_of_date`, `acquire_fail`,
-  `record_fail`, `recreate_fail`) pin each path via `vulkan_fault_*` CTests.
+  successful queue wait. A wait that does not prove completion (other than
+  `VK_ERROR_DEVICE_LOST`, which is completion-equivalent) latches
+  `completionUnproven`; uploads, mip finalisation and one-time submissions are
+  then rejected before touching staging storage or the queue. A failed upload
+  or mip-finalise destination stays owned in the pending-destroy quarantine
+  until a proven wait retires it; an unproven teardown retires nothing and
+  leaves the quarantine intact. An out-of-date acquire recreates the swapchain
+  and retries; a post-acquire recording failure consumes `imageAvailable` with
+  an empty submit, waits, marks the swapchain dirty and recovers;
+  `RecreateSwapchain` checks `vkDeviceWaitIdle`. The fault hooks
+  `OPENMT2_VK_FAULT` (`drain_wait`, `present_wait`, `acquire_out_of_date`,
+  `acquire_fail`, `record_fail`, `recreate_fail`, `onetime_wait`,
+  `upload_wait`, `finalize_wait`, `destroy_idle_fail`, `destroy_idle_lost`)
+  pin each path via `vulkan_fault_*` CTests; `upload_wait` is bounded to the
+  upload/finalise submission so a later successful wait drains the quarantine.
 - **Texture-target readback**: texture images carry
   `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`, so `Readback` while a texture render
   target is bound copies from a valid usage; a failed upload bumps the view

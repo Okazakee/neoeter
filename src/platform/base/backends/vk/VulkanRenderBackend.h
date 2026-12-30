@@ -74,6 +74,13 @@ namespace eterbase
 				// One-time submission lifetime counters (B05).
 				uint64_t OneTimeBuffersLeakedCount() const;
 				uint64_t OneTimeBuffersFreedCount() const;
+				// Upload/finalize terminal-latch and quarantine diagnostics (B05).
+				size_t QuarantinePendingCount() const;
+				static uint64_t QuarantineRetiredCount();
+				uint64_t UploadStagingWriteCount() const;
+				uint64_t UploadStagingReallocCount() const;
+				uintptr_t UploadStagingBufferHandle() const;
+				uint64_t OneTimeSubmitCount() const;
 				// Teardown classification counters (B05), static so they remain
 				// observable after Platform_ResetRenderBackend().
 				static uint64_t TeardownNormalCount();

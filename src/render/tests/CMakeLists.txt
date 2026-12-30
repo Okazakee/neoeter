@@ -166,7 +166,7 @@ if(UNIX)
                 TIMEOUT 120
             )
             # B05 frame-safety fault witnesses (one process per fault).
-            foreach(_fault drain_wait present_wait acquire_out_of_date acquire_fail acquire_real_fail acquire_retry_fail record_fail recreate_fail onetime_wait destroy_idle_fail destroy_idle_lost)
+            foreach(_fault drain_wait present_wait acquire_out_of_date acquire_fail acquire_real_fail acquire_retry_fail record_fail recreate_fail onetime_wait upload_wait upload_wait_lost upload_wait_unproven finalize_wait destroy_idle_fail destroy_idle_lost)
                 add_test(NAME vulkan_fault_${_fault}
                          COMMAND test_vulkan_present --fault ${_fault})
                 set_tests_properties(vulkan_fault_${_fault} PROPERTIES

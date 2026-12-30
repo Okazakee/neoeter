@@ -163,7 +163,11 @@ int main(int argc, char** argv)
 		else if (std::strcmp(argv[i], "--validation-probe") == 0)
 			options.validationProbe = true;
 	}
-	if (options.fault && std::strcmp(options.fault, "onetime_wait") != 0)
+	if (options.fault && std::strcmp(options.fault, "onetime_wait") != 0 &&
+		std::strcmp(options.fault, "upload_wait") != 0 &&
+		std::strcmp(options.fault, "upload_wait_lost") != 0 &&
+		std::strcmp(options.fault, "upload_wait_unproven") != 0 &&
+		std::strcmp(options.fault, "finalize_wait") != 0)
 		setenv("OPENMT2_VK_FAULT", options.fault, 1);
 
 	if (SDL_Init(SDL_INIT_VIDEO) != 0)
@@ -240,6 +244,8 @@ int main(int argc, char** argv)
 		// the acquired image/semaphore or latch the frame state, and every
 		// later submission must be blocked until teardown.
 		const char* fault = options.fault;
+		size_t witnessQuarantine = 0;
+		uint64_t witnessRetiredBefore = 0;
 		auto drawFrame = [&](int w, int h) -> bool
 		{
 			ResetState(renderer, w, h);
@@ -479,6 +485,123 @@ int main(int argc, char** argv)
 			}
 			std::printf("[PASS] B05 one-time wait failure latched and kept the command buffer in flight\n");
 		}
+		else if (!std::strcmp(fault, "upload_wait") || !std::strcmp(fault, "upload_wait_lost") ||
+				 !std::strcmp(fault, "upload_wait_unproven") || !std::strcmp(fault, "finalize_wait"))
+		{
+			// B05.1/B05.2 bounded after-upload wait fault: the failed upload
+			// destination stays quarantined, every retry/finalize is rejected
+			// before touching staging or submitting, and a later proven wait
+			// drains the quarantine (normal and device-lost teardown).
+			auto& vkBackend = static_cast<eterbase::vk::VulkanRenderBackend&>(backend);
+			std::vector<uint8_t> px(4 * 4 * 4, 0x60);
+			RenderHandle tex = backend.CreateTexture();
+			bool prepared = true;
+			if (!std::strcmp(fault, "finalize_wait"))
+			{
+				// Level 0 without the fault so FinalizeTexture's mip-chain
+				// rebuild performs the faulted upload into its fresh destination.
+				prepared = backend.UploadTextureLevel(tex, 0, D3DFMT_A8R8G8B8, 4, 4,
+													  px.data(), px.size());
+			}
+			if (!prepared)
+			{
+				std::printf("[FAIL] %s: could not prepare the texture\n", fault);
+				return 1;
+			}
+			const size_t quarantineBefore = vkBackend.QuarantinePendingCount();
+			const uint64_t retiredBefore = eterbase::vk::VulkanRenderBackend::QuarantineRetiredCount();
+			const uint64_t writesBefore = vkBackend.UploadStagingWriteCount();
+			const uint64_t reallocsBefore = vkBackend.UploadStagingReallocCount();
+			const uint64_t submitsBefore = vkBackend.OneTimeSubmitCount();
+			const uint64_t leakedBefore = vkBackend.OneTimeBuffersLeakedCount();
+			const uint64_t freedBefore = vkBackend.OneTimeBuffersFreedCount();
+			setenv("OPENMT2_VK_FAULT", "upload_wait", 1);
+			bool faulted;
+			if (!std::strcmp(fault, "finalize_wait"))
+				faulted = backend.FinalizeTexture(tex, 2);
+			else
+				faulted = backend.UploadTextureLevel(tex, 0, D3DFMT_A8R8G8B8, 4, 4,
+													 px.data(), px.size());
+			const uintptr_t stagingAfterFault = vkBackend.UploadStagingBufferHandle();
+			const uint64_t writesAfterFault = vkBackend.UploadStagingWriteCount();
+			const uint64_t reallocsAfterFault = vkBackend.UploadStagingReallocCount();
+			const uint64_t submitsAfterFault = vkBackend.OneTimeSubmitCount();
+			const size_t quarantineAfterFault = vkBackend.QuarantinePendingCount();
+			if (faulted)
+			{
+				std::printf("[FAIL] %s: upload/finalize did not fail under the wait fault\n", fault);
+				return 1;
+			}
+			if (quarantineAfterFault != quarantineBefore + 1)
+			{
+				std::printf("[FAIL] %s: failed destination not quarantined (pending %zu -> %zu)\n",
+							fault, quarantineBefore, quarantineAfterFault);
+				return 1;
+			}
+			if (writesAfterFault != writesBefore + 1 || submitsAfterFault != submitsBefore + 1 ||
+				stagingAfterFault == 0 ||
+				vkBackend.OneTimeBuffersLeakedCount() != leakedBefore + 1 ||
+				vkBackend.OneTimeBuffersFreedCount() != freedBefore)
+			{
+				std::printf("[FAIL] %s: faulted submission accounting wrong (writes %llu -> %llu, "
+							"submits %llu -> %llu, leaked %llu -> %llu, freed %llu -> %llu)\n",
+							fault, (unsigned long long)writesBefore, (unsigned long long)writesAfterFault,
+							(unsigned long long)submitsBefore, (unsigned long long)submitsAfterFault,
+							(unsigned long long)leakedBefore,
+							(unsigned long long)vkBackend.OneTimeBuffersLeakedCount(),
+							(unsigned long long)freedBefore,
+							(unsigned long long)vkBackend.OneTimeBuffersFreedCount());
+				return 1;
+			}
+			unsetenv("OPENMT2_VK_FAULT");
+			// Retries while the terminal state is latched must be rejected
+			// before writing/freeing staging, creating a destination or
+			// submitting anything.
+			RenderHandle tex2 = backend.CreateTexture();
+			std::vector<uint8_t> big((size_t)1024 * 1024 * 4, 0x22);
+			const bool retrySmall = backend.UploadTextureLevel(tex, 0, D3DFMT_A8R8G8B8, 4, 4,
+															   px.data(), px.size());
+			const bool retryBig = backend.UploadTextureLevel(tex2, 0, D3DFMT_A8R8G8B8, 1024, 1024,
+															 big.data(), big.size());
+			const bool retryFinalize = backend.FinalizeTexture(tex, 2);
+			if (retrySmall || retryBig || retryFinalize)
+			{
+				std::printf("[FAIL] %s: upload/finalize accepted while the terminal latch is set "
+							"(small=%d big=%d finalize=%d)\n",
+							fault, (int)retrySmall, (int)retryBig, (int)retryFinalize);
+				return 1;
+			}
+			if (vkBackend.UploadStagingBufferHandle() != stagingAfterFault ||
+				vkBackend.UploadStagingWriteCount() != writesAfterFault ||
+				vkBackend.UploadStagingReallocCount() != reallocsAfterFault ||
+				vkBackend.OneTimeSubmitCount() != submitsAfterFault ||
+				vkBackend.OneTimeBuffersLeakedCount() != leakedBefore + 1 ||
+				vkBackend.OneTimeBuffersFreedCount() != freedBefore ||
+				vkBackend.QuarantinePendingCount() != quarantineAfterFault)
+			{
+				std::printf("[FAIL] %s: rejected retry changed staging/quarantine/submission state "
+							"(staging %llx -> %llx, writes %llu -> %llu, reallocs %llu -> %llu, "
+							"submits %llu -> %llu, pending %zu -> %zu)\n",
+							fault, (unsigned long long)stagingAfterFault,
+							(unsigned long long)vkBackend.UploadStagingBufferHandle(),
+							(unsigned long long)writesAfterFault,
+							(unsigned long long)vkBackend.UploadStagingWriteCount(),
+							(unsigned long long)reallocsAfterFault,
+							(unsigned long long)vkBackend.UploadStagingReallocCount(),
+							(unsigned long long)submitsAfterFault,
+							(unsigned long long)vkBackend.OneTimeSubmitCount(),
+							quarantineAfterFault, vkBackend.QuarantinePendingCount());
+				return 1;
+			}
+			witnessQuarantine = quarantineAfterFault;
+			witnessRetiredBefore = retiredBefore;
+			if (!std::strcmp(fault, "upload_wait_lost"))
+				setenv("OPENMT2_VK_FAULT", "destroy_idle_lost", 1);
+			else if (!std::strcmp(fault, "upload_wait_unproven"))
+				setenv("OPENMT2_VK_FAULT", "destroy_idle_fail", 1);
+			std::printf("[info] %s: quarantine=%zu, retries rejected, staging unchanged\n",
+						fault, witnessQuarantine);
+		}
 		else if (!std::strcmp(fault, "destroy_idle_fail") ||
 				 !std::strcmp(fault, "destroy_idle_lost"))
 		{
@@ -561,6 +684,125 @@ int main(int argc, char** argv)
 				std::printf("[FAIL] onetime_wait: teardown after queue idle was not normal\n");
 				return 1;
 			}
+		}
+		else if (!std::strcmp(options.fault, "upload_wait"))
+		{
+			if (eterbase::vk::VulkanRenderBackend::TeardownNormalCount() != 1 ||
+				eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining() != 0 ||
+				eterbase::vk::VulkanRenderBackend::QuarantineRetiredCount() <
+					witnessRetiredBefore + witnessQuarantine)
+			{
+				std::printf("[FAIL] upload_wait: normal teardown did not drain the quarantine "
+							"(normal=%llu unproven=%llu lost=%llu pending=%zu retired %llu -> %llu, "
+							"quarantine=%zu)\n",
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownNormalCount(),
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount(),
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount(),
+							eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining(),
+							(unsigned long long)witnessRetiredBefore,
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::QuarantineRetiredCount(),
+							witnessQuarantine);
+				return 1;
+			}
+			// Restart semantics: after the drain and reset, a fresh backend
+			// instance must render through upload/finalize and tear down clean.
+			IRenderBackend& restarted = Platform_GetRenderBackend();
+			RenderHandle rt = restarted.CreateTexture();
+			std::vector<uint8_t> rpx(4 * 4 * 4, 0x33);
+			const bool restartedOk =
+				restarted.UploadTextureLevel(rt, 0, D3DFMT_A8R8G8B8, 4, 4, rpx.data(), rpx.size()) &&
+				restarted.FinalizeTexture(rt, 0);
+			restarted.Destroy(rt);
+			Platform_ResetRenderBackend();
+			if (!restartedOk ||
+				eterbase::vk::VulkanRenderBackend::TeardownNormalCount() != 2 ||
+				eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining() != 0)
+			{
+				std::printf("[FAIL] upload_wait: restart after quarantine drain failed "
+							"(upload=%d normal=%llu pending=%zu)\n",
+							(int)restartedOk,
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownNormalCount(),
+							eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining());
+				return 1;
+			}
+			std::printf("[PASS] B05 upload wait fault quarantined the destination, rejected retries "
+						"without touching staging, and a successful wait drained the quarantine "
+						"(%zu items); restart clean\n", witnessQuarantine);
+		}
+		else if (!std::strcmp(options.fault, "upload_wait_lost"))
+		{
+			if (eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount() != 1 ||
+				eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownNormalCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining() != 0 ||
+				eterbase::vk::VulkanRenderBackend::QuarantineRetiredCount() <
+					witnessRetiredBefore + witnessQuarantine)
+			{
+				std::printf("[FAIL] upload_wait_lost: device-lost teardown did not drain the quarantine "
+							"(lost=%llu unproven=%llu normal=%llu pending=%zu retired %llu -> %llu, "
+							"quarantine=%zu)\n",
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount(),
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount(),
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownNormalCount(),
+							eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining(),
+							(unsigned long long)witnessRetiredBefore,
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::QuarantineRetiredCount(),
+							witnessQuarantine);
+				return 1;
+			}
+			std::printf("[PASS] B05 device-lost teardown drained the upload quarantine (%zu items)\n",
+						witnessQuarantine);
+		}
+		else if (!std::strcmp(options.fault, "upload_wait_unproven"))
+		{
+			if (eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount() != 1 ||
+				eterbase::vk::VulkanRenderBackend::TeardownNormalCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining() < witnessQuarantine ||
+				eterbase::vk::VulkanRenderBackend::QuarantineRetiredCount() != witnessRetiredBefore)
+			{
+				std::printf("[FAIL] upload_wait_unproven: unproven teardown dropped the quarantine "
+							"(unproven=%llu normal=%llu lost=%llu pending=%zu retired %llu -> %llu, "
+							"quarantine=%zu)\n",
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount(),
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownNormalCount(),
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount(),
+							eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining(),
+							(unsigned long long)witnessRetiredBefore,
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::QuarantineRetiredCount(),
+							witnessQuarantine);
+				return 1;
+			}
+			std::printf("[PASS] B05 unproven teardown left the upload quarantine intact (%zu items)\n",
+						witnessQuarantine);
+		}
+		else if (!std::strcmp(options.fault, "finalize_wait"))
+		{
+			if (eterbase::vk::VulkanRenderBackend::TeardownNormalCount() != 1 ||
+				eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining() != 0 ||
+				eterbase::vk::VulkanRenderBackend::QuarantineRetiredCount() <
+					witnessRetiredBefore + witnessQuarantine)
+			{
+				std::printf("[FAIL] finalize_wait: normal teardown did not drain the mip quarantine "
+							"(normal=%llu unproven=%llu lost=%llu pending=%zu retired %llu -> %llu, "
+							"quarantine=%zu)\n",
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownNormalCount(),
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount(),
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount(),
+							eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining(),
+							(unsigned long long)witnessRetiredBefore,
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::QuarantineRetiredCount(),
+							witnessQuarantine);
+				return 1;
+			}
+			std::printf("[PASS] B05 finalize wait fault quarantined the mip destination, rejected "
+						"retries, and normal teardown drained it (%zu items)\n", witnessQuarantine);
 		}
 		return 0;
 	}
