@@ -69,15 +69,18 @@ new frame (the FNV hash the test prints as `raw=`).
 
 | Date | Scene | Old raw | New raw | Changed |
 |---|---|---|---|---|
-| 2026-12-29 | `texture_modulate` | `0b3242d578eb978b` | `b45d7fb33256938b` | 160 of 19200 px, max delta 100 |
-| 2026-12-29 | `texture_wrap` | `097096656122994b` | `c9d13580ff1d25b3` | 504 of 19200 px, max delta 220 |
+| 2026-12-29 | `texture_modulate` | `0b3242d578eb978b` | `b45d7fb33256938b` | 160 of 19200 px (x = 20 and x = 35), max delta 100 |
+| 2026-12-29 | `texture_wrap` | `097096656122994b` | `c9d13580ff1d25b3` | 504 of 19200 px (x = 10 and y = 30, 45, 90), max delta 220 |
 
 Both scenes are unchanged since they were authored (TA.4, `311c15c`); the drift
 is sub-texel rounding at exact texel boundaries, not a scene or state change:
 
 - `texture_modulate`: columns 20 and 35 only (u = 0 and u = 1/8 of the 8x8
-  checker, 80 rows each). `texture_wrap`: column 10 (u = 0) and row 30
-  (v = 0.5). Everywhere else the two frames are identical; the texel *chosen*
+  checker, 80 rows each; 160 of 19,200 px). `texture_wrap`: column 10 (u = 0)
+  and rows 30, 45 and 90 (v = 0.5, 1 and 2.5 at the scene's UV scale): 504 of
+  19,200 px in total, of which the rows 45 and 90 are 278 px (the first
+  provenance note listed only row 30). Everywhere else the two frames are
+  identical; the texel *chosen*
   at an exact edge flips by one texel (the old golden resolved the tie to the
   lower texel, the current renderer to the upper one).
 - The current frame is the correct mapping: the half-pixel screen orthographic
@@ -97,4 +100,8 @@ is sub-texel rounding at exact texel boundaries, not a scene or state change:
 - The two scenes carry no probe of their own (they pin coverage + palette);
   the parity evidence for the sampling paths is `checker_nearest`,
   `texture_clamp`, `texture_linear`, `texture_border`, `texture_mirror` and
-  `texture_stage_samplers`, all raw-hash equal across GL, GLES and VK.
+  `texture_stage_samplers`, whose raw hashes match across GL, GLES and VK in
+  the P1-5 and P1-6 runs. Cross-backend raw equality is not universal: of the
+  35 scenes added in P1-1..P1-5, 32 are raw-equal on GL/GLES/VK and 3 differ
+  at the raster coverage edge (`line_list`, `fill_wireframe`, `fill_point`;
+  GLES runs the last two as documented `[EXC]` polygon-mode fallbacks).

@@ -105,6 +105,16 @@ the GL default and depth comparisons differ.
   undefined on ES); `D3DFVF_PSIZE` is skipped like everywhere else.
 - Readback: `glReadPixels` RGBA, repacked to the seam's ARGB/BGRA contract,
   bottom-up rows like GL.
+- **Full-target `Clear`**: the seam promises a whole-target clear, so `Clear`
+  saves the scissor test, colour write mask and depth write mask, disables the
+  scissor, opens both masks, clears and restores the saved state. A scissored
+  or red-only draw before a clear cannot leak its state into the clear, as in
+  GL and VK.
+- **Error handling**: uploads, finalisation, clear, draws and depth of field
+  poll `glGetError` after their GL calls (`DrainGLErrors` first, then
+  `CheckGLError`) and return `false` when the call failed, so the façade
+  reports `E_FAIL` instead of a silent success. Intentional no-ops (unknown
+  render states, ignored stages) do not poll an error.
 
 ## Capabilities
 

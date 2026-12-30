@@ -69,6 +69,9 @@ the frame and that re-drawing the baseline returns the baseline hash.
   stage-1 texture, `Draw` submits the base draw with stage 1 disabled and a
   second additive pass (`SRCALPHA`/`ONE`, alpha write off, z-write off,
   `LESSEQUAL`), gated by the texture-factor alpha. This mirrors the GL split.
+  It is a shared approximation, not the exact D3D9 `MODULATEALPHA_ADDCOLOR`
+  formula (which also uses the destination alpha): the common client cases
+  match, arbitrary destination-alpha modulation does not.
 - **Lighting**: emissive, material and global ambient, 8 directional/point/
   spot lights with attenuation, spot cutoff/exponent and Blinn-Phong specular,
   in eye space with the inverse-transpose normal matrix.
@@ -153,6 +156,29 @@ the validation layer.
   the queue is idle. Synchronisation is one submit plus `vkQueueWaitIdle` (no
   fences, no double-buffering): correct, with blocking texture uploads — an
   accepted limit, not a parity gap.
+- **Descriptor pools**: 1,024 sets per pool (1,024 dynamic uniform buffers,
+  2,048 image descriptors). When the budget is reached — or the driver rejects
+  an allocation — the pool is retired, the set caches are dropped and a fresh
+  pool is created; retired pools die with the frame's pending resources.
+  Lavapipe does not enforce descriptor pool limits (2,200 over-budget sets
+  succeed), so the budget accounting is what bounds this backend on the test
+  driver. `render_churn` and `render_churn_validation` drive 80 draws against a
+  32-set budget (`OPENMT2_VK_DESC_POOL_SETS`).
+- **Validation messenger**: the instance enables `VK_EXT_debug_utils` when
+  offered and installs a debug utils messenger, so the validation layer
+  reports through it; `run_validation.sh` fails on any `VUID-`/`SYNC-`/
+  `Validation Error`/`Validation Warning` line and skips (77) when no messenger
+  was installed. `vulkan_present_validation` and
+  `vulkan_present_resize_validation` cover the same-layout reopen and the
+  resize/reacquire path.
+- **Frame errors**: the drain at the start of `BeginFrame`, the frame submit
+  and the final `Present` wait all propagate their `VkResult`; the swapchain
+  image is acquired before recording starts, so an out-of-date reacquire
+  recreates the swapchain instead of being refused by the recording guard.
+- **Texture-target readback**: texture images carry
+  `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`, so `Readback` while a texture render
+  target is bound copies from a valid usage; a failed upload bumps the view
+  epoch so a cached descriptor set never points at a dropped view.
 
 ## Capabilities
 
@@ -171,6 +197,10 @@ the validation layer.
 - **`D3DFVF_PSIZE`**: the 4 bytes are skipped in the vertex layout on every
   backend; the seam has no point-size state (`gl_PointSize = 1.0`).
 - **Clear rects**: ignored (full-target clear), as in GL/GLES.
+- **Mip-chained textures as colour targets**: rejected as an incomplete target
+  (the sampled view covers every level; an attachment view must have
+  `levelCount` 1) and the draw/clear fails honestly. GL/GLES accept the same
+  binding; no client target uses a mip chain.
 - **`D3DCLEAR_STENCIL`**: no-op; no depth format carries a stencil aspect
   (D32_SFLOAT; depth16 on GL/GLES) and there is no stencil test state in the
   seam (`twoSidedStencil` false).

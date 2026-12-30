@@ -3,8 +3,32 @@
 The renderer test suite is the same source for all three backends: configure the
 build with `-DNEOETER_RENDERER=GL` (default, reference), `GLES` or `VK`, and run
 `ctest`. `render_golden` renders 60 synthetic scenes into a 160x120 target and
-compares them against `golden/render/*.png`; the other tests cover the seam,
-capability honesty, per-frame capacity and (VK only) swapchain presentation.
+compares them against `golden/render/*.png`; it is one CTest per backend. The
+other CTest binaries cover the seam, capability honesty, per-frame capacity,
+leftover state pins, descriptor/material churn and (VK only) swapchain
+presentation and validation:
+
+| CTest | What it pins |
+|---|---|
+| `render_golden` | 60 golden scenes + per-scene pixel probes (GLES `[EXC]` on `fill_wireframe`/`fill_point`) |
+| `render_caps` | `Caps()` honesty (stencil/separate blend, fixed function, polygon fill) |
+| `render_capacity` | record-only 10,000-draw frame, uniform/vertex ring growth, no `exhausted` line |
+| `render_pins` | stages 2-7 ignored, COLORVERTEX inert, D3DTA aliases, PSIZE skip, pipeline key matrix, full-target Clear, combiner shader path (projective Q, fog, forced link failure), oversize upload `E_FAIL` |
+| `render_churn` | 2 frames x 40 draws with a unique sampler key per draw and a texture generation per frame (VK `OPENMT2_VK_DESC_POOL_SETS=32`) |
+| `render_golden_validation`, `render_churn_validation` (VK) | the same tests under `VK_LAYER_KHRONOS_validation` |
+| `vulkan_present`, `vulkan_present_resize` (VK) | swapchain presentation, offset viewport, same-layout reopen; mid-run resize/reacquire |
+| `vulkan_present_validation`, `vulkan_present_resize_validation` (VK) | the presentation tests under validation |
+
+The 3 CTests added in P1-4/P1-5 are `render_caps`, `render_capacity` and
+`render_pins` (binaries, not golden scenes); `render_churn` and the validation
+twins were added in P1-6.
+
+Test hooks (environment variables read by the backends):
+- `OPENMT2_GL_COMBINE_FAIL=1` makes the GL combiner program unavailable so
+  `render_pins` can prove `DrawPrimitiveUP` returns `E_FAIL` instead of drawing
+  with program 0.
+- `OPENMT2_VK_DESC_POOL_SETS=<n>` (4..1024) shrinks the VK descriptor pool set
+  budget so `render_churn` forces pool recycles in a few frames.
 
 Software drivers only: GL/GLES are pinned to Mesa 22.3.6 llvmpipe
 (`LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe`, EGL surfaceless), VK to
