@@ -208,6 +208,23 @@ int main()
 		TEST_ASSERT_MSG(SUCCEEDED(d3d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, q.data(),
 													  (UINT)sizeof(Vertex))),
 						"storage-less no-op target Draw must succeed untouched");
+		// B04a: a refused upload to the bound storage-less target turns it
+		// into a failed target; the no-op path must not keep succeeding.
+		const RenderCaps caps = backend.Caps();
+		const uint32_t tooBig = caps.maxTextureSize ? caps.maxTextureSize * 2 + 1 : 0;
+		bool refused = false;
+		if (tooBig > 0)
+		{
+			std::vector<uint8_t> data((size_t)tooBig * 4, 0x80);
+			refused = !backend.UploadTextureLevel(empty, 0, D3DFMT_A8R8G8B8, tooBig, 1,
+												  data.data(), data.size());
+		}
+		TEST_ASSERT_MSG(refused, "oversize upload to the bound storage-less target must be refused");
+		TEST_ASSERT_MSG(!backend.Clear(D3DCLEAR_TARGET, 0xFFFF00FFu, 1.0f, 0),
+						"Clear after a refused upload on the bound storage-less target must fail");
+		TEST_ASSERT_MSG(FAILED(d3d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, q.data(),
+													(UINT)sizeof(Vertex))),
+						"Draw after a refused upload on the bound storage-less target must fail");
 		backend.Destroy(empty);
 		d3d->SetRenderTarget(0, surfA);
 		TEST_ASSERT(ProbeTarget(backend));

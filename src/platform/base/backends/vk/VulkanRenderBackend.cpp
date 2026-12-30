@@ -1471,12 +1471,41 @@
 				bool ResolveTarget(ResolvedTarget& t)
 				{
 					t = ResolvedTarget{};
-					if (targetKind == TargetKind::Noop)
+				if (targetKind == TargetKind::Noop)
+				{
+					if (targetColorId)
+					{
+						ResourceSlot* slot = LookupById(targetColorId, targetColorGen, ResourceKind::Texture);
+						if (!slot)
+						{
+							// The bound storage-less resource was destroyed:
+							// restore the default target (mirrors Texture).
+							targetKind = TargetKind::Default;
+							targetDepth = DepthAttach::Default;
+							colorTargetFailed = false;
+						}
+						else if (colorTargetFailed || slot->texture.failed)
+						{
+							// Upload/allocation failed after the bind: an
+							// invalid target, not the storage-less no-op (B04a).
+							t.valid = true;
+							t.invalid = true;
+							return true;
+						}
+						else
+						{
+							t.valid = true;
+							t.incomplete = true;
+							return true;
+						}
+					}
+					else
 					{
 						t.valid = true;
 						t.incomplete = true;
 						return true;
 					}
+				}
 					if (targetKind == TargetKind::Invalid)
 					{
 						t.valid = true;
@@ -1943,7 +1972,7 @@
 				void MarkTextureFailed(RenderHandle handle, TextureResource& tex)
 				{
 					tex.failed = true;
-					if (targetKind == TargetKind::Texture &&
+					if ((targetKind == TargetKind::Texture || targetKind == TargetKind::Noop) &&
 						targetColorId == handle.id && targetColorGen == handle.generation)
 						colorTargetFailed = true;
 				}
@@ -3327,8 +3356,9 @@
 			if (!handle.IsValid() || handle.id > m_impl->resources.size()) return;
 			ResourceSlot& slot = m_impl->resources[handle.id - 1];
 			if (!slot.used || slot.generation != handle.generation) return;
-			const bool isColorTarget = m_impl->targetKind == m_impl->TargetKind::Texture &&
-									   m_impl->targetColorId == handle.id && m_impl->targetColorGen == handle.generation;
+			const bool isColorTarget = (m_impl->targetKind == m_impl->TargetKind::Texture ||
+						   m_impl->targetKind == m_impl->TargetKind::Noop) &&
+						   m_impl->targetColorId == handle.id && m_impl->targetColorGen == handle.generation;
 			const bool isDepthTarget = m_impl->targetDepth == m_impl->DepthAttach::Resource &&
 									   m_impl->targetDepthId == handle.id && m_impl->targetDepthGen == handle.generation;
 			if (isColorTarget || isDepthTarget)
@@ -3568,9 +3598,12 @@
 			{
 				// A colour texture without storage (never uploaded) behaves like
 				// an incomplete FBO: draws and clears against it are the
-				// documented no-op.
+				// documented no-op. Keep the binding identity so a later upload
+				// failure on the same resource resolves as invalid (B04a).
 				m_impl->targetKind = Impl::TargetKind::Noop;
 				m_impl->targetDepth = Impl::DepthAttach::None;
+				m_impl->targetColorId = colorTexture.id;
+				m_impl->targetColorGen = colorTexture.generation;
 				m_impl->colorTargetFailed = false;
 				return;
 			}
