@@ -276,10 +276,14 @@ GL/VK) and `fill_point` (GLES polygon-mode `[EXC]`, see
 
 The real-game 30 s run against GL (1024x768, back-to-back VM software runs,
 0 exhaustion lines) leaves a mean max-channel delta of 0.566 with 1765 pixels
-above 8 for GLES and 1.159 with 5368 pixels for VK. VM lighting drifts with
-wall-clock time (a 17 min old-vs-new GL control differed by 9.63 / 556421
-pixels), so older game figures (P1-7 VK 0.1744 / 3057, GLES 0.2026 / 2474;
-earlier ~0.26 / ~3.4k) are historical samples, not comparable baselines.
+above 8 for GLES and 1.159 with 5368 pixels for VK; the reference frames were
+33.7 s (GLES) and 69.0 s (VK) apart. The VM scene drifts over wall-clock time,
+so unsynchronized samples are not deterministic regressions: an old-vs-new GL
+control compared frames 701.2 s (~11m41s) apart and differed by 9.63 / 556421
+pixels, and old-vs-old GL controls also move (1.39 / 1437 pixels, 110.4 s
+apart). These samples do not isolate lighting as the cause of every differing
+pixel. Older game figures (P1-7 VK 0.1744 / 3057, GLES 0.2026 / 2474; earlier
+~0.26 / ~3.4k) are historical samples, not comparable baselines.
 
 ## Shared with the GLES backend
 
