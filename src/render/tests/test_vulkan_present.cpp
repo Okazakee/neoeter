@@ -32,6 +32,10 @@
 #include <thread>
 #include <vector>
 
+#if defined(OPENMT2_RENDERER_VK)
+#include "../../platform/base/backends/vk/VulkanRenderBackend.h"
+#endif
+
 namespace
 {
 
@@ -75,6 +79,20 @@ namespace
 				Device()->SetFVF(kFvf);
 				STATEMANAGER.DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, vertices.data(),
 											 static_cast<uint32_t>(sizeof(Vertex)));
+			}
+			HRESULT DrawQuadChecked(float left, float top, float right, float bottom, uint32_t color)
+			{
+				std::vector<Vertex> vertices = {
+					{left, top, -0.5f, color, 0.0f, 0.0f},
+					{right, top, -0.5f, color, 1.0f, 0.0f},
+					{right, bottom, -0.5f, color, 1.0f, 1.0f},
+					{left, top, -0.5f, color, 0.0f, 0.0f},
+					{right, bottom, -0.5f, color, 1.0f, 1.0f},
+					{left, bottom, -0.5f, color, 0.0f, 1.0f},
+				};
+				Device()->SetFVF(kFvf);
+				return static_cast<HRESULT>(STATEMANAGER.DrawPrimitiveUP(
+					D3DPT_TRIANGLELIST, 2, vertices.data(), static_cast<uint32_t>(sizeof(Vertex))));
 			}
 	};
 
@@ -211,10 +229,28 @@ int main(int argc, char** argv)
 		auto drawFrame = [&](int w, int h) -> bool
 		{
 			ResetState(renderer, w, h);
-			if (FAILED(renderer.Device()->BeginScene())) return false;
-			renderer.Device()->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, kBackground, 1.0f, 0);
-			renderer.DrawQuad(w * 0.10f, h * 0.10f, w * 0.45f, h * 0.45f, quadColor);
+			if (!STATEMANAGER.BeginScene()) return false;
+			if (FAILED(renderer.Device()->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER,
+												kBackground, 1.0f, 0)))
+				return false;
+			if (FAILED(renderer.DrawQuadChecked(w * 0.10f, h * 0.10f, w * 0.45f, h * 0.45f, quadColor)))
+				return false;
 			STATEMANAGER.EndScene();
+			return true;
+		};
+		auto verifyFramePixels = [&](int w, int h) -> bool
+		{
+			std::vector<uint32_t> pixels(static_cast<size_t>(w) * h);
+			if (!backend.Readback(0, 0, static_cast<uint32_t>(w), static_cast<uint32_t>(h), pixels.data()))
+				return false;
+			// Quad is top-left; readback rows are bottom-up (screen 27% -> row 73%).
+			const uint32_t centre = pixels[static_cast<size_t>(h * 73 / 100) * w + w * 27 / 100];
+			const uint32_t corner = pixels[0];
+			if (((centre >> 16) & 0xFF) != 220 || ((corner >> 16) & 0xFF) != 0x10)
+			{
+				std::printf("[dbg] verify pixels centre=0x%08x corner=0x%08x\n", centre, corner);
+				return false;
+			}
 			return true;
 		};
 		auto blockAll = [&]() -> bool
@@ -237,9 +273,46 @@ int main(int argc, char** argv)
 		}
 		else if (!std::strcmp(fault, "present_wait"))
 		{
-			if (!drawFrame(width, height) || backend.Present())
+			// Create a deferred pending-destroy entry inside the recorded
+			// frame, then fail the present wait: the failed wait must prevent
+			// pending resources from being destroyed (B05).
+			RenderHandle pendingTex = backend.CreateTexture();
+			std::vector<uint8_t> px(4 * 4 * 4, 0x40);
+			if (!backend.UploadTextureLevel(pendingTex, 0, D3DFMT_A8R8G8B8, 4, 4, px.data(), px.size()) ||
+				!backend.FinalizeTexture(pendingTex, 0))
+			{
+				std::printf("[FAIL] present_wait: could not prepare a pending-forward resource\n");
+				return 1;
+			}
+			if (!drawFrame(width, height))
+			{
+				std::printf("[FAIL] present_wait: first frame Clear/Draw failed\n");
+				return 1;
+			}
+			backend.Destroy(pendingTex);
+			const size_t pendingBefore = static_cast<eterbase::vk::VulkanRenderBackend&>(backend)
+											 .PendingDestroyPendingCount();
+			const uint64_t flushedBefore = static_cast<eterbase::vk::VulkanRenderBackend&>(backend)
+											   .PendingDestroyFlushedCount();
+			if (pendingBefore == 0)
+			{
+				std::printf("[FAIL] present_wait: no pending-destroy work to observe\n");
+				return 1;
+			}
+			if (backend.Present())
 			{
 				std::printf("[FAIL] present_wait: Present did not fail\n");
+				return 1;
+			}
+			const auto& vkBackend = static_cast<eterbase::vk::VulkanRenderBackend&>(backend);
+			if (vkBackend.PendingDestroyFlushedCount() != flushedBefore ||
+				vkBackend.PendingDestroyPendingCount() < pendingBefore)
+			{
+				std::printf("[FAIL] present_wait: failed wait destroyed pending resources "
+							"(flushed %llu -> %llu, pending %zu -> %zu)\n",
+							(unsigned long long)flushedBefore,
+							(unsigned long long)vkBackend.PendingDestroyFlushedCount(),
+							pendingBefore, vkBackend.PendingDestroyPendingCount());
 				return 1;
 			}
 			if (!blockAll())
@@ -247,13 +320,19 @@ int main(int argc, char** argv)
 				std::printf("[FAIL] present_wait: failure not latched\n");
 				return 1;
 			}
-			std::printf("[PASS] B05 present wait failure latched (further frames blocked)\n");
+			std::printf("[PASS] B05 present wait failure latched and kept %zu pending-destroy items\n",
+						pendingBefore);
 		}
 		else if (!std::strcmp(fault, "acquire_out_of_date"))
 		{
 			if (!drawFrame(width, height))
 			{
 				std::printf("[FAIL] acquire_out_of_date: first BeginScene did not recover\n");
+				return 1;
+			}
+			if (!verifyFramePixels(width, height))
+			{
+				std::printf("[FAIL] acquire_out_of_date: recovered frame pixels wrong\n");
 				return 1;
 			}
 			if (!backend.Present())
@@ -277,6 +356,28 @@ int main(int argc, char** argv)
 			}
 			std::printf("[PASS] B05 acquire failure latched (further frames blocked)\n");
 		}
+		else if (!std::strcmp(fault, "acquire_real_fail"))
+		{
+			// The seam fails the result of the real vkAcquireNextImageKHR call
+			// (not the pre-call hook): it must latch and block reuse (B05).
+			if (SUCCEEDED(renderer.Device()->BeginScene()) || !blockAll())
+			{
+				std::printf("[FAIL] acquire_real_fail: real acquire error not latched\n");
+				return 1;
+			}
+			std::printf("[PASS] B05 real acquire error latched (further frames blocked)\n");
+		}
+		else if (!std::strcmp(fault, "acquire_retry_fail"))
+		{
+			// OUT_OF_DATE recreate followed by a failed real reacquire must
+			// go through the same classifier and latch (B05).
+			if (SUCCEEDED(renderer.Device()->BeginScene()) || !blockAll())
+			{
+				std::printf("[FAIL] acquire_retry_fail: reacquire error not latched\n");
+				return 1;
+			}
+			std::printf("[PASS] B05 OUT_OF_DATE retry failure latched (further frames blocked)\n");
+		}
 		else if (!std::strcmp(fault, "record_fail"))
 		{
 			// Post-acquire recording failure: the acquired image/semaphore is
@@ -286,9 +387,14 @@ int main(int argc, char** argv)
 				std::printf("[FAIL] record_fail: first BeginScene did not fail\n");
 				return 1;
 			}
-			if (!drawFrame(width, height) || !backend.Present())
+			if (!drawFrame(width, height))
 			{
 				std::printf("[FAIL] record_fail: frame after recovery failed\n");
+				return 1;
+			}
+			if (!verifyFramePixels(width, height) || !backend.Present())
+			{
+				std::printf("[FAIL] record_fail: recovered pixels or present wrong\n");
 				return 1;
 			}
 			std::printf("[PASS] B05 post-acquire record failure recovered the image and semaphore\n");

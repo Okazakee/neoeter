@@ -3056,9 +3056,15 @@
 						VkDeviceMemory memory = VK_NULL_HANDLE;
 				};
 				std::vector<PendingDestroy> pendingDestroy;
+				// Number of pending-destroy items actually destroyed by
+				// FlushPendingDestroy (B05 witness: a failed Present wait must
+				// not advance this).
+				uint64_t pendingDestroyFlushed = 0;
 
 				void FlushPendingDestroy()
 				{
+					pendingDestroyFlushed += pendingDestroy.size() + pendingBuffers.size() +
+											 pendingFramebuffers.size() + pendingPools.size();
 					for (const PendingDestroy& item : pendingDestroy)
 					{
 						if (item.view) vkDestroyImageView(device, item.view, nullptr);
@@ -3110,7 +3116,16 @@
 					// released even when device creation failed half-way.
 					if (device)
 					{
-						vkDeviceWaitIdle(device);
+						const VkResult idleResult = vkDeviceWaitIdle(device);
+						if (idleResult != VK_SUCCESS)
+						{
+							// Teardown cannot roll back; make the failed idle
+							// explicit instead of silently destroying objects that
+							// may still be in flight (B05 fail-closed sweep).
+							std::fprintf(stderr, "[VK] DestroyAll: vkDeviceWaitIdle failed: %d\n",
+										 (int)idleResult);
+							frameFailed = true;
+						}
 						for (auto& slot : resources)
 						{
 							if (slot.used) DestroySlot(slot);
@@ -3194,6 +3209,18 @@
 				delete m_impl;
 				m_impl = nullptr;
 			}
+		}
+
+		uint64_t VulkanRenderBackend::PendingDestroyFlushedCount() const
+		{
+			return m_impl ? m_impl->pendingDestroyFlushed : 0;
+		}
+
+		size_t VulkanRenderBackend::PendingDestroyPendingCount() const
+		{
+			if (!m_impl) return 0;
+			return m_impl->pendingDestroy.size() + m_impl->pendingBuffers.size() +
+				   m_impl->pendingFramebuffers.size() + m_impl->pendingPools.size();
 		}
 
 		RenderCaps VulkanRenderBackend::Caps() const
@@ -3806,7 +3833,8 @@ if (!width || !height) return false;
 			VkResult result;
 			static bool s_outOfDateFaultFired = false;
 			static bool s_acquireFailFaultFired = false;
-			if (!s_outOfDateFaultFired && VkFault("acquire_out_of_date"))
+			if (!s_outOfDateFaultFired &&
+				(VkFault("acquire_out_of_date") || VkFault("acquire_retry_fail")))
 			{
 				s_outOfDateFaultFired = true;
 				std::fprintf(stderr, "[VK] swapchain acquire OUT_OF_DATE (fault injected)\n");
@@ -3814,14 +3842,27 @@ if (!width || !height) return false;
 			}
 			else if (!s_acquireFailFaultFired && VkFault("acquire_fail"))
 			{
+				// Injected acquire failure is classified by the production
+				// result check below (B05): the same path handles real errors.
 				s_acquireFailFaultFired = true;
 				std::fprintf(stderr, "[VK] swapchain acquire failed (fault injected)\n");
-				m_impl->frameFailed = true;
-				return false;
+				result = VK_ERROR_DEVICE_LOST;
 			}
 			else
+			{
 				result = vkAcquireNextImageKHR(m_impl->device, m_impl->swapchain, UINT64_MAX,
-											  m_impl->imageAvailable, VK_NULL_HANDLE, &index);
+											   m_impl->imageAvailable, VK_NULL_HANDLE, &index);
+				static bool s_acquireRealFaultFired = false;
+				if (result == VK_SUCCESS && !s_acquireRealFaultFired && VkFault("acquire_real_fail"))
+				{
+					// Seam on the real call path (not the pre-call hook): the
+					// real vkAcquireNextImageKHR ran and its result is failed
+					// through the same classifier (B05 witness).
+					s_acquireRealFaultFired = true;
+					std::fprintf(stderr, "[VK] swapchain acquire failed after the real call (fault injected)\n");
+					result = VK_ERROR_DEVICE_LOST;
+				}
+			}
 			if (result == VK_ERROR_OUT_OF_DATE_KHR)
 			{
 				// Recreate while nothing is being recorded: the acquire runs
@@ -3831,6 +3872,7 @@ if (!width || !height) return false;
 				if (m_impl->cmdRecording || m_impl->renderPassActive)
 				{
 					std::fprintf(stderr, "[VK] BeginFrame failed: swapchain out of date while recording\n");
+					m_impl->frameFailed = true;
 					return false;
 				}
 				if (!m_impl->RecreateSwapchain())
@@ -3840,10 +3882,23 @@ if (!width || !height) return false;
 				}
 				result = vkAcquireNextImageKHR(m_impl->device, m_impl->swapchain, UINT64_MAX,
 											   m_impl->imageAvailable, VK_NULL_HANDLE, &index);
+				static bool s_retryFaultFired = false;
+				if (result == VK_SUCCESS && !s_retryFaultFired && VkFault("acquire_retry_fail"))
+				{
+					// OUT_OF_DATE retry failure goes through the same
+					// classifier and latch (B05).
+					s_retryFaultFired = true;
+					std::fprintf(stderr, "[VK] swapchain reacquire failed after the real call (fault injected)\n");
+					result = VK_ERROR_DEVICE_LOST;
+				}
 			}
 			if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
 			{
+				// Every acquire failure (injected or real, including the
+				// OUT_OF_DATE retry and DEVICE_LOST) latches the frame so no
+				// further frame is submitted until teardown (B05).
 				std::fprintf(stderr, "[VK] BeginFrame failed: swapchain acquire %d\n", (int)result);
+				m_impl->frameFailed = true;
 				return false;
 			}
 			// Recording starts after a successful acquire: an out-of-date
@@ -4635,7 +4690,12 @@ if (!width || !height) return false;
 								  VK_ACCESS_TRANSFER_READ_BIT, restoreAccess,
 								  VK_PIPELINE_STAGE_TRANSFER_BIT, restoreStage);
 
-			if (vkEndCommandBuffer(cmd) != VK_SUCCESS) { std::fprintf(stderr, "[VK] vkEndCommandBuffer failed\n"); return false; }
+			if (vkEndCommandBuffer(cmd) != VK_SUCCESS)
+			{
+				std::fprintf(stderr, "[VK] Readback: vkEndCommandBuffer failed\n");
+				m_impl->frameFailed = true;
+				return false;
+			}
 			m_impl->cmdRecording = false;
 
 			VkSubmitInfo submit{};
@@ -4655,7 +4715,12 @@ if (!width || !height) return false;
 			}
 			std::fprintf(stderr, "[dbg] readback submit\n");
 			VkResult submitResult = vkQueueSubmit(m_impl->queue, 1, &submit, VK_NULL_HANDLE);
-			if (submitResult != VK_SUCCESS) { std::fprintf(stderr, "[VK] vkQueueSubmit failed: %d\n", (int)submitResult); return false; }
+			if (submitResult != VK_SUCCESS)
+			{
+				std::fprintf(stderr, "[VK] Readback: vkQueueSubmit failed: %d\n", (int)submitResult);
+				m_impl->frameFailed = true;
+				return false;
+			}
 			std::fprintf(stderr, "[dbg] readback wait\n");
 			VkResult waitResult = vkQueueWaitIdle(m_impl->queue);
 			std::fprintf(stderr, "[dbg] readback done\n");

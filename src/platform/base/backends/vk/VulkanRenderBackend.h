@@ -65,6 +65,10 @@ namespace eterbase
 				bool Readback(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
 							  uint32_t* outArgb) override;
 
+				// Test diagnostics (B05): pending-destroy flush accounting.
+				uint64_t PendingDestroyFlushedCount() const;
+				size_t PendingDestroyPendingCount() const;
+
 			private:
 				bool DrawOnce(const DrawCall& call, const RenderState& state, bool writeAlpha);
 
