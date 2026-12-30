@@ -1331,6 +1331,7 @@ void main()
 		void GLRenderBackend::BindDefaultRenderTarget()
 		{
 			EnsureDefaultFramebuffer();
+			m_targetNoop = false;
 			glBindFramebuffer(GL_FRAMEBUFFER, m_defaultFramebuffer);
 		}
 
@@ -1345,6 +1346,7 @@ void main()
 			}
 
 			EnsureFramebuffer();
+			m_targetNoop = slot->glName == 0; // no storage yet: documented no-op target
 			glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
 			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
@@ -1694,7 +1696,13 @@ void main()
 
 		bool GLRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
 		{
+			// Drain errors raised by earlier calls first, so the check below
+			// reports only what this clear raised (B04).
+			DrainGLErrors("Clear");
 			EnsureDefaultFramebuffer();
+			// Bound target has no storage: the clear is a documented no-op.
+			if (m_targetNoop)
+				return true;
 			// The seam promises a full-target clear, like D3D9's: the scissor
 			// rectangle and the colour/depth write masks do not restrict it.
 			// glClear honours all three and ApplyState leaves them active, so
@@ -2265,6 +2273,12 @@ void main()
 		{
 			auto drawWithState = [this, &call](const RenderState& state, bool writeAlpha) -> bool
 			{
+				// Bound target has no storage: the draw is the documented no-op.
+				if (m_targetNoop)
+					return true;
+				// Drain errors from earlier calls so the result below reports
+				// this draw only (B04).
+				DrainGLErrors("Draw");
 				if (!ApplyStateChecked(state))
 					return false;
 				if (!writeAlpha)

@@ -93,6 +93,10 @@ namespace eterbase
 				uint32_t m_framebuffer = 0;
 				uint32_t m_defaultFramebuffer = 0;
 				bool m_defaultCaptured = false;
+				// A seam texture with no storage bound as the colour target: the
+				// framebuffer is incomplete by construction and draws/clears
+				// against it are the documented no-op (B04).
+				bool m_targetNoop = false;
 				mutable bool m_capsLoaded = false;
 				mutable RenderCaps m_caps{};
 				mutable bool m_borderClampSupported = false;

@@ -1798,6 +1798,14 @@ namespace eterbase
 					return !(colorImage && colorView && targetWidth > 0 && targetHeight > 0);
 				}
 
+				// The bound seam target has no storage (an incomplete texture):
+				// draws and clears against it are the documented no-op (B04).
+				bool BoundTargetIncomplete()
+				{
+					ResolvedTarget t;
+					return ResolveTarget(t) && t.valid && t.incomplete;
+				}
+
 				bool BeginRenderPassIfNeeded()
 				{
 					if (!EnsureRecording()) return false;
@@ -3457,10 +3465,10 @@ namespace eterbase
 			}
 			if (!m_impl->BeginRenderPassIfNeeded())
 			{
-				// Expected during device creation: the first clear happens before
-				// any target exists (no viewport yet, no swapchain image), and
-				// the first real frame clears the target it draws into.
-				if (m_impl->AwaitingFirstTarget()) return true;
+				// Expected during device creation (no target yet) and for a seam
+				// texture without storage (documented no-op target): neither is
+				// a failure (B04).
+				if (m_impl->AwaitingFirstTarget() || m_impl->BoundTargetIncomplete()) return true;
 				std::fprintf(stderr, "[VK] Clear failed: no renderable target (render pass setup)\n");
 				return false;
 			}
@@ -3807,9 +3815,17 @@ namespace eterbase
 
 		bool VulkanRenderBackend::DrawOnce(const DrawCall& call, const RenderState& inputState, bool writeAlpha)
 		{
-			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording() || !m_impl->BeginRenderPassIfNeeded())
+			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording())
 			{
-				std::fprintf(stderr, "[VK] draw dropped: device, command buffer or render pass unavailable\n");
+				std::fprintf(stderr, "[VK] draw dropped: device or command buffer unavailable\n");
+				return false;
+			}
+			if (!m_impl->BeginRenderPassIfNeeded())
+			{
+				// Seam texture without storage as the bound target: the draw is
+				// the documented no-op, not a failure (B04).
+				if (m_impl->BoundTargetIncomplete()) return true;
+				std::fprintf(stderr, "[VK] draw dropped: render pass unavailable\n");
 				return false;
 			}
 			// The façade hands the full snapshot to Draw(); ApplyState records it.
