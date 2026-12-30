@@ -190,8 +190,16 @@ the validation layer.
   `completionUnproven`; uploads, mip finalisation and one-time submissions are
   then rejected before touching staging storage or the queue. A failed upload
   or mip-finalise destination stays owned in the pending-destroy quarantine
-  until a proven wait retires it; an unproven teardown retires nothing and
-  leaves the quarantine intact. An out-of-date acquire recreates the swapchain
+  until a proven wait retires it. An unproven teardown retires nothing: the
+  destructor transfers the backend owner (device, children and quarantine) to
+  the process-lifetime retained-quarantine registry instead of deleting it, so
+  `Platform_ResetRenderBackend()` and a new backend instance do not lose it.
+  `DrainRetainedQuarantine()` retries `vkDeviceWaitIdle` on each retained
+  device; on success or `VK_ERROR_DEVICE_LOST` it destroys the quarantined
+  view/image/memory and the rest of the owner and removes it from the
+  registry, while a still-unproven wait leaves the owner intact. An owner that
+  never sees a proven wait stays in the registry until process exit (retained,
+  not unreachable). An out-of-date acquire recreates the swapchain
   and retries; a post-acquire recording failure consumes `imageAvailable` with
   an empty submit, waits, marks the swapchain dirty and recovers;
   `RecreateSwapchain` checks `vkDeviceWaitIdle`. The fault hooks

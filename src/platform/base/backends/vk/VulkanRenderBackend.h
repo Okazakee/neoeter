@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace eterbase
 {
@@ -88,11 +89,22 @@ namespace eterbase
 				static uint64_t TeardownUnprovenCount();
 				static size_t TeardownPendingItemsRemaining();
 
+				// Retained-quarantine ownership (B05.2): an unproven teardown
+				// moves the backend owner (device, children and pending-destroy
+				// tuples) into a process-lifetime registry instead of deleting
+				// it, so a later proven wait can still drain it.
+				static size_t RetainedQuarantineOwnerCount();
+				static size_t RetainedQuarantinePendingCount();
+				static uintptr_t RetainedQuarantineDevice();
+				static uintptr_t RetainedQuarantineImage();
+				static size_t DrainRetainedQuarantine();
+
 			private:
 				bool DrawOnce(const DrawCall& call, const RenderState& state, bool writeAlpha);
 
 				struct Impl;
 				Impl* m_impl = nullptr;
+				static std::vector<Impl*>& RetainedOwners();
 		};
 
 	} // namespace vk

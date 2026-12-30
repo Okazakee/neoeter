@@ -3230,7 +3230,12 @@
 					++slot.generation;
 				}
 
-				void DestroyAll()
+				// Returns true when the device, its children and the instance
+				// are released. Returns false when the idle wait did not prove
+				// completion: nothing is retired and the caller keeps this
+				// owner alive (B05.2). `drainRetry` marks the later wait from
+				// DrainRetainedQuarantine, not a new teardown.
+				bool DestroyAll(bool drainRetry = false)
 				{
 					// Device-level objects first; the instance and the surface are
 					// released even when device creation failed half-way.
@@ -3252,17 +3257,18 @@
 							// The idle wait did not prove completion and the
 							// failure is not DEVICE_LOST: destroying or freeing
 							// objects that may still be in flight is unsafe
-							// (B05). Terminal policy: retire nothing and latch
-							// the failure; the process reclaims the objects.
+							// (B05). Retire nothing; the destructor moves this
+							// owner into the retained-quarantine registry (B05.2)
+							// so it stays reachable and drainable.
 							std::fprintf(stderr, "[VK] DestroyAll: vkDeviceWaitIdle failed: %d; "
 										 "completion unproven, retiring nothing\n",
 										 (int)idleResult);
 							frameFailed = true;
 							completionUnproven = true;
-							++g_teardownUnproven;
+							if (!drainRetry) ++g_teardownUnproven;
 							g_teardownPendingRemaining = pendingDestroy.size() + pendingBuffers.size() +
 														 pendingFramebuffers.size() + pendingPools.size();
-							return;
+							return false;
 						}
 						if (idleResult == VK_ERROR_DEVICE_LOST)
 						{
@@ -3346,6 +3352,7 @@
 					deviceReady = false;
 					g_teardownPendingRemaining = pendingDestroy.size() + pendingBuffers.size() +
 												 pendingFramebuffers.size() + pendingPools.size();
+					return true;
 				}
 		};
 
@@ -3356,12 +3363,21 @@
 
 		VulkanRenderBackend::~VulkanRenderBackend()
 		{
-			if (m_impl)
+			if (!m_impl) return;
+			if (!m_impl->DestroyAll())
 			{
-				m_impl->DestroyAll();
-				delete m_impl;
+				// Unproven teardown (B05.2): the device and its children
+				// stay alive and owned by the process-lifetime registry
+				// instead of being deleted. A later
+				// Platform_ResetRenderBackend() and new instance do not
+				// lose them; DrainRetainedQuarantine() finishes the
+				// teardown once a wait proves completion.
+				RetainedOwners().push_back(m_impl);
 				m_impl = nullptr;
+				return;
 			}
+			delete m_impl;
+			m_impl = nullptr;
 		}
 
 		uint64_t VulkanRenderBackend::PendingDestroyFlushedCount() const
@@ -3434,6 +3450,61 @@
 		size_t VulkanRenderBackend::TeardownPendingItemsRemaining()
 		{
 			return g_teardownPendingRemaining;
+		}
+
+		std::vector<VulkanRenderBackend::Impl*>& VulkanRenderBackend::RetainedOwners()
+		{
+			static std::vector<Impl*> owners;
+			return owners;
+		}
+
+		size_t VulkanRenderBackend::RetainedQuarantineOwnerCount()
+		{
+			return RetainedOwners().size();
+		}
+
+		size_t VulkanRenderBackend::RetainedQuarantinePendingCount()
+		{
+			size_t total = 0;
+			for (Impl* impl : RetainedOwners())
+				total += impl->pendingDestroy.size() + impl->pendingBuffers.size() +
+						 impl->pendingFramebuffers.size() + impl->pendingPools.size();
+			return total;
+		}
+
+		uintptr_t VulkanRenderBackend::RetainedQuarantineDevice()
+		{
+			auto& owners = RetainedOwners();
+			return owners.empty() ? 0 : reinterpret_cast<uintptr_t>(owners.front()->device);
+		}
+
+		uintptr_t VulkanRenderBackend::RetainedQuarantineImage()
+		{
+			for (Impl* impl : RetainedOwners())
+				if (!impl->pendingDestroy.empty())
+					return reinterpret_cast<uintptr_t>(impl->pendingDestroy.front().image);
+			return 0;
+		}
+
+		size_t VulkanRenderBackend::DrainRetainedQuarantine()
+		{
+			auto& owners = RetainedOwners();
+			size_t drained = 0;
+			for (auto it = owners.begin(); it != owners.end();)
+			{
+				Impl* impl = *it;
+				if (impl->DestroyAll(true))
+				{
+					delete impl;
+					it = owners.erase(it);
+					++drained;
+				}
+				else
+				{
+					++it;
+				}
+			}
+			return drained;
 		}
 
 		RenderCaps VulkanRenderBackend::Caps() const

@@ -491,7 +491,9 @@ int main(int argc, char** argv)
 			// B05.1/B05.2 bounded after-upload wait fault: the failed upload
 			// destination stays quarantined, every retry/finalize is rejected
 			// before touching staging or submitting, and a later proven wait
-			// drains the quarantine (normal and device-lost teardown).
+			// drains the quarantine (normal and device-lost teardown); on an
+			// unproven teardown the owner and tuple stay retained across the
+			// reset until a proven wait on the same device drains them.
 			auto& vkBackend = static_cast<eterbase::vk::VulkanRenderBackend&>(backend);
 			std::vector<uint8_t> px(4 * 4 * 4, 0x60);
 			RenderHandle tex = backend.CreateTexture();
@@ -638,6 +640,77 @@ int main(int argc, char** argv)
 		device.Destroy();
 		SDL_DestroyWindow(window);
 		Platform_ResetRenderBackend();
+		if (!std::strcmp(options.fault, "upload_wait_unproven"))
+		{
+			using eterbase::vk::VulkanRenderBackend;
+			// B05.2 post-reset ownership witness: the unproven owner must
+			// survive Platform_ResetRenderBackend() in the retained
+			// quarantine registry with the failed tuple still live.
+			if (VulkanRenderBackend::RetainedQuarantineOwnerCount() != 1 ||
+				VulkanRenderBackend::RetainedQuarantinePendingCount() < witnessQuarantine ||
+				VulkanRenderBackend::RetainedQuarantineDevice() == 0 ||
+				VulkanRenderBackend::RetainedQuarantineImage() == 0 ||
+				VulkanRenderBackend::QuarantineRetiredCount() != witnessRetiredBefore)
+			{
+				std::printf("[FAIL] upload_wait_unproven: retained owner missing after reset "
+							"(owners=%zu pending=%zu device=%llx image=%llx retired=%llu)\n",
+							VulkanRenderBackend::RetainedQuarantineOwnerCount(),
+							VulkanRenderBackend::RetainedQuarantinePendingCount(),
+							(unsigned long long)VulkanRenderBackend::RetainedQuarantineDevice(),
+							(unsigned long long)VulkanRenderBackend::RetainedQuarantineImage(),
+							(unsigned long long)VulkanRenderBackend::QuarantineRetiredCount());
+				return 1;
+			}
+			const uintptr_t heldDevice = VulkanRenderBackend::RetainedQuarantineDevice();
+			const uintptr_t heldImage = VulkanRenderBackend::RetainedQuarantineImage();
+			const uint64_t retiredAtReset = VulkanRenderBackend::QuarantineRetiredCount();
+			// A wait that is still unproven must keep the owner and tuple intact.
+			setenv("OPENMT2_VK_FAULT", "destroy_idle_fail", 1);
+			const size_t drainedUnproven = VulkanRenderBackend::DrainRetainedQuarantine();
+			if (drainedUnproven != 0 ||
+				VulkanRenderBackend::RetainedQuarantineOwnerCount() != 1 ||
+				VulkanRenderBackend::RetainedQuarantinePendingCount() < witnessQuarantine ||
+				VulkanRenderBackend::RetainedQuarantineDevice() != heldDevice ||
+				VulkanRenderBackend::RetainedQuarantineImage() != heldImage ||
+				VulkanRenderBackend::QuarantineRetiredCount() != retiredAtReset)
+			{
+				std::printf("[FAIL] upload_wait_unproven: unproven drain changed the retained owner "
+							"(drained=%zu owners=%zu device=%llx->%llx image=%llx->%llx retired=%llu->%llu)\n",
+							drainedUnproven, VulkanRenderBackend::RetainedQuarantineOwnerCount(),
+							(unsigned long long)heldDevice,
+							(unsigned long long)VulkanRenderBackend::RetainedQuarantineDevice(),
+							(unsigned long long)heldImage,
+							(unsigned long long)VulkanRenderBackend::RetainedQuarantineImage(),
+							(unsigned long long)retiredAtReset,
+							(unsigned long long)VulkanRenderBackend::QuarantineRetiredCount());
+				return 1;
+			}
+			// A later proven wait on the same device retires the tuple once.
+			unsetenv("OPENMT2_VK_FAULT");
+			const size_t drained = VulkanRenderBackend::DrainRetainedQuarantine();
+			if (drained != 1 ||
+				VulkanRenderBackend::RetainedQuarantineOwnerCount() != 0 ||
+				VulkanRenderBackend::RetainedQuarantinePendingCount() != 0 ||
+				VulkanRenderBackend::RetainedQuarantineDevice() != 0 ||
+				VulkanRenderBackend::RetainedQuarantineImage() != 0 ||
+				VulkanRenderBackend::QuarantineRetiredCount() < retiredAtReset + witnessQuarantine ||
+				VulkanRenderBackend::TeardownNormalCount() != 1 ||
+				VulkanRenderBackend::TeardownPendingItemsRemaining() != 0)
+			{
+				std::printf("[FAIL] upload_wait_unproven: proven drain did not retire the retained "
+							"quarantine (drained=%zu owners=%zu pending=%zu retired=%llu->%llu normal=%llu)\n",
+							drained, VulkanRenderBackend::RetainedQuarantineOwnerCount(),
+							VulkanRenderBackend::RetainedQuarantinePendingCount(),
+							(unsigned long long)retiredAtReset,
+							(unsigned long long)VulkanRenderBackend::QuarantineRetiredCount(),
+							(unsigned long long)VulkanRenderBackend::TeardownNormalCount());
+				return 1;
+			}
+			std::printf("[info] upload_wait_unproven: retained owner=%llx image=%llx "
+					"drained unproven=%zu proven=%zu\n",
+					(unsigned long long)heldDevice, (unsigned long long)heldImage,
+					drainedUnproven, drained);
+		}
 		SDL_Quit();
 		if (!std::strcmp(options.fault, "destroy_idle_fail"))
 		{
@@ -759,26 +832,43 @@ int main(int argc, char** argv)
 		}
 		else if (!std::strcmp(options.fault, "upload_wait_unproven"))
 		{
-			if (eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount() != 1 ||
-				eterbase::vk::VulkanRenderBackend::TeardownNormalCount() != 0 ||
-				eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount() != 0 ||
-				eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining() < witnessQuarantine ||
-				eterbase::vk::VulkanRenderBackend::QuarantineRetiredCount() != witnessRetiredBefore)
+			using eterbase::vk::VulkanRenderBackend;
+			// Fresh backend after the retained owner was drained and
+			// destroyed: upload/finalize must work and teardown clean.
+			IRenderBackend& restarted = Platform_GetRenderBackend();
+			RenderHandle rt = restarted.CreateTexture();
+			std::vector<uint8_t> rpx(4 * 4 * 4, 0x44);
+			const bool restartedOk =
+				restarted.UploadTextureLevel(rt, 0, D3DFMT_A8R8G8B8, 4, 4, rpx.data(), rpx.size()) &&
+				restarted.FinalizeTexture(rt, 0);
+			restarted.Destroy(rt);
+			Platform_ResetRenderBackend();
+			if (!restartedOk ||
+				VulkanRenderBackend::TeardownUnprovenCount() != 1 ||
+				VulkanRenderBackend::TeardownNormalCount() != 2 ||
+				VulkanRenderBackend::TeardownDeviceLossCount() != 0 ||
+				VulkanRenderBackend::TeardownPendingItemsRemaining() != 0 ||
+				VulkanRenderBackend::RetainedQuarantineOwnerCount() != 0 ||
+				VulkanRenderBackend::RetainedQuarantinePendingCount() != 0 ||
+				VulkanRenderBackend::RetainedQuarantineDevice() != 0 ||
+				VulkanRenderBackend::RetainedQuarantineImage() != 0 ||
+				VulkanRenderBackend::QuarantineRetiredCount() < witnessRetiredBefore + witnessQuarantine)
 			{
-				std::printf("[FAIL] upload_wait_unproven: unproven teardown dropped the quarantine "
-							"(unproven=%llu normal=%llu lost=%llu pending=%zu retired %llu -> %llu, "
-							"quarantine=%zu)\n",
-							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount(),
-							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownNormalCount(),
-							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount(),
-							eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining(),
-							(unsigned long long)witnessRetiredBefore,
-							(unsigned long long)eterbase::vk::VulkanRenderBackend::QuarantineRetiredCount(),
+				std::printf("[FAIL] upload_wait_unproven: restart or retained-owner accounting wrong "
+							"(upload=%d unproven=%llu normal=%llu lost=%llu pending=%zu owners=%zu "
+							"retired=%llu quarantine=%zu)\n",
+							(int)restartedOk,
+							(unsigned long long)VulkanRenderBackend::TeardownUnprovenCount(),
+							(unsigned long long)VulkanRenderBackend::TeardownNormalCount(),
+							(unsigned long long)VulkanRenderBackend::TeardownDeviceLossCount(),
+							VulkanRenderBackend::TeardownPendingItemsRemaining(),
+							VulkanRenderBackend::RetainedQuarantineOwnerCount(),
+							(unsigned long long)VulkanRenderBackend::QuarantineRetiredCount(),
 							witnessQuarantine);
 				return 1;
 			}
-			std::printf("[PASS] B05 unproven teardown left the upload quarantine intact (%zu items)\n",
-						witnessQuarantine);
+			std::printf("[PASS] B05.2 unproven teardown retained the upload quarantine across reset, "
+					"a proven wait retired %zu item(s), restart clean\n", witnessQuarantine);
 		}
 		else if (!std::strcmp(options.fault, "finalize_wait"))
 		{
