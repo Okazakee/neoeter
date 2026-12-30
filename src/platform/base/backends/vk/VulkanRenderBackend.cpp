@@ -4091,9 +4091,13 @@ if (!width || !height) return false;
 			m_impl->curColorFormat = m_impl->swapFormat;
 			m_impl->curColorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 			m_impl->renderPassActive = false;
+			// The acquire semaphore is waited at COLOR_ATTACHMENT_OUTPUT in
+			// every submission consuming imageAvailable (Present and WSI
+			// Readback): the transition's source scope must include that stage
+			// so the layout transition is ordered after acquisition (B07).
 			m_impl->CmdTransition(m_impl->cmd, m_impl->curColorImage, VK_IMAGE_ASPECT_COLOR_BIT,
 								  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
-								  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+								  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 								  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 			return true;
 		}
@@ -4859,7 +4863,11 @@ if (!width || !height) return false;
 			submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 			submit.commandBufferCount = 1;
 			submit.pCommandBuffers = &cmd;
-			VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+			// The readback command buffer contains TRANSFER operations on the
+			// acquired swapchain image in addition to colour-attachment work:
+			// the acquire semaphore wait must gate both stages (B07).
+			VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+											 VK_PIPELINE_STAGE_TRANSFER_BIT;
 			if (m_impl->presenting)
 			{
 				// The swapchain image was acquired: wait on its semaphore and
