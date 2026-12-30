@@ -194,6 +194,10 @@ the validation layer.
   destructor transfers the backend owner (device, children and quarantine) to
   the process-lifetime retained-quarantine registry instead of deleting it, so
   `Platform_ResetRenderBackend()` and a new backend instance do not lose it.
+  The transfer links the already-live owner into an intrusive singly linked
+  list with a zero-initialized static head: no allocation, no throw, no
+  capacity limit, so a host-allocation failure at teardown cannot turn the
+  unproven path into `std::terminate` and the owner stays drainable.
   `DrainRetainedQuarantine()` retries `vkDeviceWaitIdle` on each retained
   device; on success or `VK_ERROR_DEVICE_LOST` it destroys the quarantined
   view/image/memory and the rest of the owner and removes it from the
@@ -208,6 +212,8 @@ the validation layer.
   `upload_wait`, `finalize_wait`, `destroy_idle_fail`, `destroy_idle_lost`)
   pin each path via `vulkan_fault_*` CTests; `upload_wait` is bounded to the
   upload/finalise submission so a later successful wait drains the quarantine.
+  The `vulkan_fault_upload_wait_unproven` witness also denies host allocation
+  across the registry handoff and the failed drain retry.
 - **Texture-target readback**: texture images carry
   `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`, so `Readback` while a texture render
   target is bound copies from a valid usage; a failed upload bumps the view

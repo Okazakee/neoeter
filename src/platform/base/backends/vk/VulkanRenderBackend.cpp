@@ -608,6 +608,9 @@
 
 		struct VulkanRenderBackend::Impl
 		{
+				// Intrusive link in the retained-quarantine list (B05.2-A).
+				// Linking the live owner is allocation-free and non-throwing.
+				Impl* retainedNext = nullptr;
 				VkInstance instance = VK_NULL_HANDLE;
 				VkDebugUtilsMessengerEXT debugMessenger = VK_NULL_HANDLE;
 				bool debugUtilsEnabled = false;
@@ -3371,8 +3374,12 @@
 				// instead of being deleted. A later
 				// Platform_ResetRenderBackend() and new instance do not
 				// lose them; DrainRetainedQuarantine() finishes the
-				// teardown once a wait proves completion.
-				RetainedOwners().push_back(m_impl);
+				// teardown once a wait proves completion. The transfer
+				// links the live owner into an intrusive list with a
+				// zero-initialized static head (B05.2-A): no allocation,
+				// no throw, no capacity limit.
+				m_impl->retainedNext = RetainedHead();
+				RetainedHead() = m_impl;
 				m_impl = nullptr;
 				return;
 			}
@@ -3452,21 +3459,26 @@
 			return g_teardownPendingRemaining;
 		}
 
-		std::vector<VulkanRenderBackend::Impl*>& VulkanRenderBackend::RetainedOwners()
+		VulkanRenderBackend::Impl*& VulkanRenderBackend::RetainedHead()
 		{
-			static std::vector<Impl*> owners;
-			return owners;
+			// Constant-initialized (zero-initialized) pointer: no dynamic
+			// initialization, no allocation.
+			static Impl* head = nullptr;
+			return head;
 		}
 
 		size_t VulkanRenderBackend::RetainedQuarantineOwnerCount()
 		{
-			return RetainedOwners().size();
+			size_t count = 0;
+			for (Impl* impl = RetainedHead(); impl; impl = impl->retainedNext)
+				++count;
+			return count;
 		}
 
 		size_t VulkanRenderBackend::RetainedQuarantinePendingCount()
 		{
 			size_t total = 0;
-			for (Impl* impl : RetainedOwners())
+			for (Impl* impl = RetainedHead(); impl; impl = impl->retainedNext)
 				total += impl->pendingDestroy.size() + impl->pendingBuffers.size() +
 						 impl->pendingFramebuffers.size() + impl->pendingPools.size();
 			return total;
@@ -3474,13 +3486,13 @@
 
 		uintptr_t VulkanRenderBackend::RetainedQuarantineDevice()
 		{
-			auto& owners = RetainedOwners();
-			return owners.empty() ? 0 : reinterpret_cast<uintptr_t>(owners.front()->device);
+			Impl* head = RetainedHead();
+			return head ? reinterpret_cast<uintptr_t>(head->device) : 0;
 		}
 
 		uintptr_t VulkanRenderBackend::RetainedQuarantineImage()
 		{
-			for (Impl* impl : RetainedOwners())
+			for (Impl* impl = RetainedHead(); impl; impl = impl->retainedNext)
 				if (!impl->pendingDestroy.empty())
 					return reinterpret_cast<uintptr_t>(impl->pendingDestroy.front().image);
 			return 0;
@@ -3488,20 +3500,20 @@
 
 		size_t VulkanRenderBackend::DrainRetainedQuarantine()
 		{
-			auto& owners = RetainedOwners();
 			size_t drained = 0;
-			for (auto it = owners.begin(); it != owners.end();)
+			Impl** link = &RetainedHead();
+			while (Impl* impl = *link)
 			{
-				Impl* impl = *it;
+				Impl* next = impl->retainedNext;
 				if (impl->DestroyAll(true))
 				{
 					delete impl;
-					it = owners.erase(it);
+					*link = next;
 					++drained;
 				}
 				else
 				{
-					++it;
+					link = &impl->retainedNext;
 				}
 			}
 			return drained;

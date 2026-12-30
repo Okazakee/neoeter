@@ -29,8 +29,47 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
+#include <new>
 #include <thread>
 #include <vector>
+
+// Allocator-denial fault hook (B05.2-A witness): a bounded window with a
+// failing global operator new for calls made from this executable's own code
+// (the backend and test are statically linked). Allocations inside loaded
+// shared libraries (Vulkan loader/layers/driver) are left alone so the denial
+// targets the handoff/drain path rather than library bookkeeping. If that path
+// allocates, std::bad_alloc is thrown (and crosses the noexcept destructor as
+// std::terminate); the witness also counts the attempts.
+static bool g_denyHostAlloc = false;
+static unsigned g_deniedAllocAttempts = 0;
+
+static bool OwnImageCaller(const void* pc)
+{
+	Dl_info caller{};
+	Dl_info self{};
+	if (!dladdr(pc, &caller) || !dladdr(reinterpret_cast<const void*>(&OwnImageCaller), &self))
+		return false;
+	return caller.dli_fbase != nullptr && caller.dli_fbase == self.dli_fbase;
+}
+
+void* operator new(std::size_t size)
+{
+	if (g_denyHostAlloc && OwnImageCaller(__builtin_return_address(0)))
+	{
+		++g_deniedAllocAttempts;
+		throw std::bad_alloc();
+	}
+	void* p = std::malloc(size ? size : 1);
+	if (!p) throw std::bad_alloc();
+	return p;
+}
+
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 #if defined(OPENMT2_RENDERER_VK)
 #include "../../platform/base/backends/vk/VulkanRenderBackend.h"
@@ -639,7 +678,27 @@ int main(int argc, char** argv)
 		}
 		device.Destroy();
 		SDL_DestroyWindow(window);
+		// B05.2-A: deny host allocations across the unproven-teardown handoff
+		// into the retained registry. The handoff must not allocate (it links
+		// the live owner into an intrusive list); any attempt fails the test,
+		// and in the old vector handoff the bad_alloc terminates the process.
+		const bool handoffDenial = !std::strcmp(options.fault, "upload_wait_unproven");
+		if (handoffDenial)
+		{
+			g_deniedAllocAttempts = 0;
+			g_denyHostAlloc = true;
+		}
 		Platform_ResetRenderBackend();
+		if (handoffDenial)
+		{
+			g_denyHostAlloc = false;
+			if (g_deniedAllocAttempts != 0)
+			{
+				std::printf("[FAIL] upload_wait_unproven: registry handoff attempted %u allocation(s)\n",
+							g_deniedAllocAttempts);
+				return 1;
+			}
+		}
 		if (!std::strcmp(options.fault, "upload_wait_unproven"))
 		{
 			using eterbase::vk::VulkanRenderBackend;
@@ -666,7 +725,18 @@ int main(int argc, char** argv)
 			const uint64_t retiredAtReset = VulkanRenderBackend::QuarantineRetiredCount();
 			// A wait that is still unproven must keep the owner and tuple intact.
 			setenv("OPENMT2_VK_FAULT", "destroy_idle_fail", 1);
+			// The failed drain retry must also stay allocation-free and
+			// leave the same owner, device and image in place.
+			g_deniedAllocAttempts = 0;
+			g_denyHostAlloc = true;
 			const size_t drainedUnproven = VulkanRenderBackend::DrainRetainedQuarantine();
+			g_denyHostAlloc = false;
+			if (g_deniedAllocAttempts != 0)
+			{
+				std::printf("[FAIL] upload_wait_unproven: unproven drain attempted %u allocation(s)\n",
+							g_deniedAllocAttempts);
+				return 1;
+			}
 			if (drainedUnproven != 0 ||
 				VulkanRenderBackend::RetainedQuarantineOwnerCount() != 1 ||
 				VulkanRenderBackend::RetainedQuarantinePendingCount() < witnessQuarantine ||
@@ -707,7 +777,7 @@ int main(int argc, char** argv)
 				return 1;
 			}
 			std::printf("[info] upload_wait_unproven: retained owner=%llx image=%llx "
-					"drained unproven=%zu proven=%zu\n",
+					"drained unproven=%zu proven=%zu handoff_denied_alloc=0\n",
 					(unsigned long long)heldDevice, (unsigned long long)heldImage,
 					drainedUnproven, drained);
 		}

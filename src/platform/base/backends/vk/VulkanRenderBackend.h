@@ -16,7 +16,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace eterbase
 {
@@ -104,7 +103,10 @@ namespace eterbase
 
 				struct Impl;
 				Impl* m_impl = nullptr;
-				static std::vector<Impl*>& RetainedOwners();
+				// Zero-initialized head of the process-lifetime retained-quarantine
+				// list (B05.2-A). Owners link intrusively, so the handoff on the
+				// unproven-teardown path performs no allocation and cannot throw.
+				static Impl*& RetainedHead();
 		};
 
 	} // namespace vk
