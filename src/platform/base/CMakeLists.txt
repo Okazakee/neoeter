@@ -107,6 +107,7 @@ set(ETERBASE_SOURCES
     Port.cpp
     Random.cpp
     RenderBackend.cpp
+    ShaderSource.cpp
     StdAfx.cpp
     Stl.cpp
     tea.cpp
@@ -136,6 +137,7 @@ set(ETERBASE_HEADERS
     ${NEOETER_INCLUDE_DIR}/Neoeter/Platform/Base/MappedFile.h
     ${NEOETER_INCLUDE_DIR}/Neoeter/Platform/Base/Random.h
     ${NEOETER_INCLUDE_DIR}/Neoeter/Platform/Base/ServiceDefs.h
+    ${NEOETER_INCLUDE_DIR}/Neoeter/Platform/Base/ShaderSource.h
     ${NEOETER_INCLUDE_DIR}/Neoeter/Platform/Base/Singleton.h
     ${NEOETER_INCLUDE_DIR}/Neoeter/Platform/Base/StdAfx.h
     ${NEOETER_INCLUDE_DIR}/Neoeter/Platform/Base/Stl.h
@@ -167,6 +169,8 @@ add_library(Neoeter::Platform::Base ALIAS neoeter_platform_base)
 
 target_compile_definitions(neoeter_platform_base PRIVATE
     NEOETER_VERSION_STRING="${_NEOETER_BASE_VERSION}"
+    # Dev-build shader root for Neoeter::LoadShaderSource (last resolution step).
+    NEOETER_SOURCE_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/backends"
 )
 
 # Platform macros must be PUBLIC: consumers (standalone neoeter_render, neoeter_python_host,
