@@ -1,6 +1,7 @@
 #include <Neoeter/Platform/Base/ShaderSource.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -12,33 +13,115 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <limits.h>
+#include <mach-o/dyld.h>
+#include <unistd.h>
 #else
 #include <limits.h>
 #include <unistd.h>
+#endif
+
+// The dev-build source-tree fallback is compiled out when a test/packaging
+// probe defines NEOETER_DISABLE_SOURCE_SHADER_DIR, so a missing packaged
+// payload cannot be masked by a source checkout on the build machine.
+#if defined(NEOETER_SOURCE_SHADER_DIR) && !defined(NEOETER_DISABLE_SOURCE_SHADER_DIR)
+#define NEOETER_HAS_SOURCE_SHADER_DIR 1
 #endif
 
 namespace Neoeter
 {
 	namespace
 	{
-		std::string ExecutableDirectory()
+		// Lexical normalization: collapses repeated separators, "." and ".."
+		// without touching the filesystem. Keeps a Windows drive prefix and
+		// converts separators to '/'.
+		std::string NormalizePath(const std::string& path)
+		{
+			if (path.empty())
+				return path;
+
+			std::string prefix;
+			bool absolute = false;
+			std::size_t start = 0;
+#if defined(_WIN32)
+			if (path.size() >= 2 && path[1] == ':' &&
+				((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')))
+			{
+				prefix = path.substr(0, 2);
+				start = 2;
+			}
+			if (start < path.size() && (path[start] == '/' || path[start] == '\\'))
+				absolute = true;
+#else
+			if (path[0] == '/' || path[0] == '\\')
+				absolute = true;
+#endif
+
+			std::vector<std::string> parts;
+			for (std::size_t i = start; i <= path.size();)
+			{
+				std::size_t j = i;
+				while (j < path.size() && path[j] != '/' && path[j] != '\\')
+					++j;
+				std::string segment = path.substr(i, j - i);
+				if (!segment.empty() && segment != ".")
+				{
+					if (segment == "..")
+					{
+						if (!parts.empty() && parts.back() != "..")
+							parts.pop_back();
+						else if (!absolute)
+							parts.push_back(segment);
+					}
+					else
+					{
+						parts.push_back(segment);
+					}
+				}
+				i = j + 1;
+			}
+
+			std::string result = prefix;
+			if (absolute)
+				result += '/';
+			for (std::size_t i = 0; i < parts.size(); ++i)
+			{
+				if (i > 0)
+					result += '/';
+				result += parts[i];
+			}
+			return result.empty() ? std::string(".") : result;
+		}
+
+		// Full path of the running executable ("" when unavailable). The working
+		// directory and PATH are never consulted.
+		std::string ExecutablePath()
 		{
 #if defined(_WIN32)
 			char path[MAX_PATH] = {};
 			DWORD length = GetModuleFileNameA(nullptr, path, MAX_PATH);
 			if (length == 0 || length >= MAX_PATH)
 				return std::string();
-			std::string full(path, (std::size_t)length);
-			std::size_t slash = full.find_last_of("\\/");
-			return slash == std::string::npos ? std::string() : full.substr(0, slash);
+			return std::string(path, (std::size_t)length);
+#elif defined(__APPLE__)
+			uint32_t size = 0;
+			_NSGetExecutablePath(nullptr, &size);
+			if (size == 0)
+				return std::string();
+			std::vector<char> buffer((std::size_t)size + 1, '\0');
+			if (_NSGetExecutablePath(buffer.data(), &size) != 0)
+				return std::string();
+			char resolved[PATH_MAX] = {};
+			if (::realpath(buffer.data(), resolved) != nullptr)
+				return std::string(resolved);
+			return std::string(buffer.data());
 #else
 			char path[PATH_MAX] = {};
 			ssize_t length = ::readlink("/proc/self/exe", path, sizeof(path) - 1);
 			if (length <= 0)
 				return std::string();
-			std::string full(path, (std::size_t)length);
-			std::size_t slash = full.find_last_of('/');
-			return slash == std::string::npos ? std::string() : full.substr(0, slash);
+			return std::string(path, (std::size_t)length);
 #endif
 		}
 
@@ -90,6 +173,42 @@ namespace Neoeter
 		}
 	}
 
+	std::string ShaderExecutableDirectory(const char* executablePath)
+	{
+		if (!executablePath || executablePath[0] == '\0')
+			return std::string();
+		std::string full(executablePath);
+		std::size_t slash = full.find_last_of("/\\");
+		if (slash == std::string::npos)
+			return std::string();
+		if (slash == 0)
+			return full.substr(0, 1);
+		return full.substr(0, slash);
+	}
+
+	std::vector<std::string> ShaderSearchRoots(const char* executablePath, const char* shaderDirEnv)
+	{
+		std::vector<std::string> roots;
+		if (shaderDirEnv && shaderDirEnv[0] != '\0')
+		{
+			// Explicit override: authoritative, no fallback to the other roots.
+			roots.push_back(NormalizePath(shaderDirEnv));
+			return roots;
+		}
+
+		std::string exeDir = ShaderExecutableDirectory(executablePath);
+		if (!exeDir.empty())
+		{
+			roots.push_back(NormalizePath(exeDir + "/shaders"));
+			roots.push_back(NormalizePath(exeDir + "/../share/neoeter/shaders"));
+			roots.push_back(NormalizePath(exeDir + "/../lib/neoeter/shaders"));
+		}
+#ifdef NEOETER_HAS_SOURCE_SHADER_DIR
+		roots.push_back(NormalizePath(NEOETER_SOURCE_SHADER_DIR));
+#endif
+		return roots;
+	}
+
 	bool LoadShaderSource(const char* relativePath, std::string* out, std::string* error)
 	{
 		if (out)
@@ -116,23 +235,13 @@ namespace Neoeter
 			return false;
 		}
 
-		std::vector<std::string> roots;
+		std::string executable = ExecutablePath();
+		std::vector<std::string> roots = ShaderSearchRoots(
+			executable.empty() ? nullptr : executable.c_str(), std::getenv("NEOETER_SHADER_DIR"));
 		std::string relative(relativePath);
-		const char* envDir = std::getenv("NEOETER_SHADER_DIR");
-		if (envDir && envDir[0] != '\0')
-		{
-			// Explicit override: authoritative, no fallback to the other roots.
-			roots.push_back(envDir);
-		}
-		else
-		{
-			std::string exeDir = ExecutableDirectory();
-			if (!exeDir.empty())
-				roots.push_back(exeDir + "/shaders");
-#ifdef NEOETER_SOURCE_SHADER_DIR
-			roots.push_back(NEOETER_SOURCE_SHADER_DIR);
+#ifdef NEOETER_HAS_SOURCE_SHADER_DIR
+		const std::string sourceRoot = NormalizePath(NEOETER_SOURCE_SHADER_DIR);
 #endif
-		}
 
 		if (roots.empty())
 		{
@@ -151,11 +260,11 @@ namespace Neoeter
 
 			std::vector<std::string> candidates;
 			candidates.push_back(rootPath + relative);
-#ifdef NEOETER_SOURCE_SHADER_DIR
+#ifdef NEOETER_HAS_SOURCE_SHADER_DIR
 			// The source tree keeps each backend's shaders in a "shaders"
 			// subdirectory (backends/<backend>/shaders/<file>) while the
 			// installed tree namespaces by backend (shaders/<backend>/<file>).
-			if (root == NEOETER_SOURCE_SHADER_DIR)
+			if (root == sourceRoot)
 			{
 				std::size_t slash = relative.find('/');
 				if (slash != std::string::npos)

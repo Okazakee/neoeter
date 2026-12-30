@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #if !defined(_WIN32)
 #include <limits.h>
@@ -16,6 +17,8 @@
 // Shader source loader contract:
 // - resolves gl/dof.vert from a different working directory (never the cwd);
 // - NEOETER_SHADER_DIR is an authoritative override;
+// - exe-relative roots: <exedir>/shaders, <exedir>/../share/neoeter/shaders,
+//   <exedir>/../lib/neoeter/shaders, then the dev source tree;
 // - a missing file returns false with the tried paths in the error text;
 // - on failure *out is empty (no partial output).
 
@@ -67,6 +70,51 @@ int main()
 	std::string source;
 	std::string error;
 
+	TEST_SECTION("exe directory is extracted from an explicit executable path");
+	TEST_ASSERT(Neoeter::ShaderExecutableDirectory("/opt/neoeter/bin/openmt2") == "/opt/neoeter/bin");
+	TEST_ASSERT(Neoeter::ShaderExecutableDirectory("C:\\neoeter\\bin\\openmt2.exe") == "C:\\neoeter\\bin");
+	TEST_ASSERT(Neoeter::ShaderExecutableDirectory("openmt2").empty());
+	TEST_ASSERT(Neoeter::ShaderExecutableDirectory("").empty());
+	TEST_ASSERT(Neoeter::ShaderExecutableDirectory(nullptr).empty());
+	TEST_PASS("both separators handled, bare names yield no directory");
+
+	TEST_SECTION("exe-relative candidate order and relocation");
+	{
+		std::vector<std::string> roots = Neoeter::ShaderSearchRoots("/opt/neoeter/bin/openmt2", nullptr);
+		TEST_ASSERT(roots.size() >= 3);
+		TEST_ASSERT(roots[0] == "/opt/neoeter/bin/shaders");
+		TEST_ASSERT(roots[1] == "/opt/neoeter/share/neoeter/shaders");
+		TEST_ASSERT(roots[2] == "/opt/neoeter/lib/neoeter/shaders");
+		TEST_ASSERT(roots.size() <= 4);
+		if (!roots.empty() && roots.size() == 4)
+			TEST_ASSERT(roots[3].find("backends") != std::string::npos);
+
+		std::vector<std::string> relocated = Neoeter::ShaderSearchRoots("/srv/moved/bin/openmt2", nullptr);
+		TEST_ASSERT(relocated.size() == roots.size());
+		TEST_ASSERT(relocated[0] == "/srv/moved/bin/shaders");
+		TEST_ASSERT(relocated[1] == "/srv/moved/share/neoeter/shaders");
+		TEST_ASSERT(relocated[2] == "/srv/moved/lib/neoeter/shaders");
+
+		std::vector<std::string> messy =
+			Neoeter::ShaderSearchRoots("/opt/./neoeter//bin/./openmt2", "");
+		TEST_ASSERT(messy.size() == roots.size());
+		TEST_ASSERT(messy[0] == "/opt/neoeter/bin/shaders");
+		TEST_ASSERT(messy[1] == "/opt/neoeter/share/neoeter/shaders");
+		TEST_ASSERT(messy[2] == "/opt/neoeter/lib/neoeter/shaders");
+
+		std::vector<std::string> noExe = Neoeter::ShaderSearchRoots("openmt2", nullptr);
+		TEST_ASSERT(noExe.size() == (roots.size() == 4 ? 1u : 0u));
+	}
+	TEST_PASS("roots are <exedir>/shaders, ../share/neoeter/shaders, ../lib/neoeter/shaders, source");
+
+	TEST_SECTION("environment override is the only root and is normalized");
+	{
+		std::vector<std::string> roots = Neoeter::ShaderSearchRoots("/opt/neoeter/bin/openmt2", "/tmp/override/");
+		TEST_ASSERT(roots.size() == 1);
+		TEST_ASSERT(roots[0] == "/tmp/override");
+	}
+	TEST_PASS("NEOETER_SHADER_DIR replaces the exe-relative and source roots");
+
 	TEST_SECTION("resolves from the build-time shader dir regardless of cwd");
 #if !defined(_WIN32)
 	SetEnvOverride(nullptr);
@@ -113,6 +161,7 @@ int main()
 	TEST_ASSERT(source.empty());
 	TEST_ASSERT(error.find("gl/does_not_exist.vert") != std::string::npos);
 	TEST_ASSERT(error.find("/shaders/gl/does_not_exist.vert") != std::string::npos);
+	TEST_ASSERT(error.find("/share/neoeter/shaders/gl/does_not_exist.vert") != std::string::npos);
 	TEST_ASSERT(error.find("tried:") != std::string::npos);
 	TEST_PASS("error names the relative path and every tried root");
 
