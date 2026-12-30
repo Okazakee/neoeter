@@ -123,6 +123,12 @@ if(UNIX)
         target_include_directories(test_render_churn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_compile_options(test_render_churn PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
         add_test(NAME render_churn COMMAND test_render_churn)
+        # Target-state split and failure propagation (P1-7 B04).
+        add_executable(test_render_targets test_render_targets.cpp support/Png.cpp ${_OFFSCREEN_SOURCE})
+        target_link_libraries(test_render_targets PRIVATE neoeter_render ${_GOLDEN_GL_LIBS} ZLIB::ZLIB)
+        target_include_directories(test_render_targets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_options(test_render_targets PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+        add_test(NAME render_targets COMMAND test_render_targets)
         if(NEOETER_RENDERER STREQUAL "VK")
             # Pin the software Vulkan device (lavapipe) for the golden baseline.
             set_tests_properties(render_golden PROPERTIES
@@ -155,6 +161,19 @@ if(UNIX)
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;OPENMT2_VK_DESC_POOL_SETS=32"
                 TIMEOUT 180
             )
+            set_tests_properties(render_targets PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 120
+            )
+            # B05 frame-safety fault witnesses (one process per fault).
+            foreach(_fault drain_wait present_wait acquire_out_of_date acquire_fail record_fail recreate_fail)
+                add_test(NAME vulkan_fault_${_fault}
+                         COMMAND test_vulkan_present --fault ${_fault})
+                set_tests_properties(vulkan_fault_${_fault} PROPERTIES
+                    ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;SDL_VIDEODRIVER=x11"
+                    TIMEOUT 120
+                )
+            endforeach()
             # Same churn under the validation layer: the descriptor pool budget
             # (32 sets) must be recycled without any VUID (skipped without the layer).
             add_test(NAME render_churn_validation
@@ -205,6 +224,10 @@ if(UNIX)
             add_test(NAME render_churn_headless COMMAND test_render_churn --headless)
             set_tests_properties(render_caps render_capacity render_pins render_churn render_churn_headless PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+            )
+            set_tests_properties(render_targets PROPERTIES
+                ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 120
             )
             set_tests_properties(render_churn_headless PROPERTIES TIMEOUT 120)
             set_tests_properties(render_churn PROPERTIES

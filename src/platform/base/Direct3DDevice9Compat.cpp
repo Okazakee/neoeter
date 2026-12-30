@@ -308,7 +308,7 @@ IDirect3DDevice9::IDirect3DDevice9()
 	  m_specularEnable(false),
 	  m_fogEnable(false), m_fogColor(0), m_fogVertexMode(D3DFOG_NONE), m_fogTableMode(D3DFOG_NONE),
 	  m_fogStart(0.0f), m_fogEnd(0.0f), m_fogDensity(1.0f), m_rangeFogEnable(false),
-	  m_inRenderTarget(false), m_fvf(D3DFVF_XYZ),
+	  m_inRenderTarget(false), m_renderTargetFailed(false), m_fvf(D3DFVF_XYZ),
 	  m_srcBlend(D3DBLEND_SRCALPHA), m_destBlend(D3DBLEND_INVSRCALPHA),
 	  m_zEnable(false), m_zWriteEnable(true), m_zFunc(D3DCMP_LESSEQUAL),
 	  m_alphaBlendEnable(false), m_alphaTestEnable(false),
@@ -575,6 +575,7 @@ HRESULT IDirect3DDevice9::SetRenderTarget(DWORD RenderTargetIndex, IDirect3DSurf
 	{
 		Backend().BindDefaultRenderTarget();
 		m_inRenderTarget = false;
+		m_renderTargetFailed = false;
 		return S_OK;
 	}
 
@@ -586,11 +587,23 @@ HRESULT IDirect3DDevice9::SetRenderTarget(DWORD RenderTargetIndex, IDirect3DSurf
 	{
 		Backend().BindDefaultRenderTarget();
 		m_inRenderTarget = false;
+		m_renderTargetFailed = false;
 		return S_OK;
 	}
 
-	Backend().BindRenderTarget(pTexture->GetTextureHandle());
+	const RenderHandle handle = pTexture->GetTextureHandle();
+	if (!handle.IsValid())
+	{
+		// Recognised texture whose lazy upload/allocation failed: do not
+		// silently bind the default target (handle 0). Mark the bound target
+		// invalid so Clear/Draw return E_FAIL and nothing else is touched (B04).
+		m_renderTargetFailed = true;
+		m_inRenderTarget = false;
+		return S_OK;
+	}
+	Backend().BindRenderTarget(handle);
 	m_inRenderTarget = true;
+	m_renderTargetFailed = false;
 	return S_OK;
 }
 
@@ -622,6 +635,8 @@ HRESULT IDirect3DDevice9::PostProcessDepthOfField(IDirect3DTexture9* pColorTextu
 {
 	if (!pColorTexture || !pDepthTexture)
 		return E_INVALIDARG;
+	if (m_renderTargetFailed)
+		return E_FAIL;
 
 	const bool bApplied = Backend().PostProcessDepthOfField(
 		pColorTexture->GetTextureHandle(),
@@ -635,6 +650,7 @@ HRESULT IDirect3DDevice9::PostProcessDepthOfField(IDirect3DTexture9* pColorTextu
 
 HRESULT IDirect3DDevice9::Clear(DWORD /*Count*/, const RECT* /*pRects*/, DWORD Flags, D3DCOLOR Color, float Z, DWORD Stencil)
 {
+	if (m_renderTargetFailed) return E_FAIL;
 	return Backend().Clear((uint32_t)Flags, (uint32_t)Color, Z, (uint32_t)Stencil) ? S_OK : E_FAIL;
 }
 
@@ -1058,6 +1074,7 @@ HRESULT IDirect3DDevice9::GetTexture(DWORD Stage, IDirect3DBaseTexture9** ppText
 
 HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE PrimitiveType, UINT StartVertex, UINT PrimitiveCount)
 {
+	if (m_renderTargetFailed) return E_FAIL;
 	if (!m_streams[0].vb || !m_streams[0].vb->GetData()) return S_OK;
 
 	UINT stride = m_streams[0].stride ? m_streams[0].stride : D3DXGetFVFVertexSize(m_fvf);
@@ -1106,6 +1123,7 @@ HRESULT IDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE PrimitiveType, UINT Sta
 
 HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE PrimitiveType, INT BaseVertexIndex, UINT /*MinIndex*/, UINT NumVertices, UINT StartIndex, UINT PrimitiveCount)
 {
+	if (m_renderTargetFailed) return E_FAIL;
 	if (!m_streams[0].vb || !m_pIndexBuffer) return S_OK;
 	if (!m_streams[0].vb->GetData() || !m_pIndexBuffer->GetData()) return S_OK;
 
@@ -1156,6 +1174,7 @@ HRESULT IDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE PrimitiveType, I
 
 HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType, UINT PrimitiveCount, const void* pVertexStreamZeroData, UINT VertexStreamZeroStride)
 {
+	if (m_renderTargetFailed) return E_FAIL;
 	if (!pVertexStreamZeroData) return S_OK;
 
 	UINT stride = VertexStreamZeroStride ? VertexStreamZeroStride : D3DXGetFVFVertexSize(m_fvf);
@@ -1204,6 +1223,7 @@ HRESULT IDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType, UINT P
 
 HRESULT IDirect3DDevice9::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType, UINT /*MinVertexIndex*/, UINT NumVertexIndices, UINT PrimitiveCount, const void* pIndexData, D3DFORMAT IndexDataFormat, const void* pVertexStreamZeroData, UINT VertexStreamZeroStride)
 {
+	if (m_renderTargetFailed) return E_FAIL;
 	if (!pVertexStreamZeroData || !pIndexData) return S_OK;
 
 	UINT stride = VertexStreamZeroStride ? VertexStreamZeroStride : D3DXGetFVFVertexSize(m_fvf);

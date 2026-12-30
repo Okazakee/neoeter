@@ -1103,6 +1103,9 @@ void main()
 			slot.used = true;
 			slot.kind = ResourceKind::Texture;
 			slot.glName = 0;
+			slot.uploadFailed = false;
+			slot.width = 0;
+			slot.height = 0;
 			++slot.generation;
 			return RenderHandle{index + 1, slot.generation};
 		}
@@ -1116,6 +1119,8 @@ void main()
 			slot.used = true;
 			slot.kind = ResourceKind::DepthStencil;
 			slot.glName = 0;
+			slot.width = width;
+			slot.height = height;
 			++slot.generation;
 
 			GLuint name = 0;
@@ -1137,6 +1142,8 @@ void main()
 			slot.used = true;
 			slot.kind = ResourceKind::DepthTexture;
 			slot.glName = 0;
+			slot.width = width;
+			slot.height = height;
 			++slot.generation;
 
 			GLuint name = 0;
@@ -1177,6 +1184,9 @@ void main()
 			}
 			slot.used = false;
 			slot.glName = 0;
+			slot.uploadFailed = false;
+			slot.width = 0;
+			slot.height = 0;
 			++slot.generation;
 		}
 
@@ -1192,7 +1202,11 @@ void main()
 			{
 				GLuint name = 0;
 				glGenTextures(1, &name);
-				if (!name) return false;
+				if (!name)
+				{
+					slot->uploadFailed = true;
+					return false;
+				}
 				slot->glName = name;
 			}
 			glBindTexture(GL_TEXTURE_2D, slot->glName);
@@ -1200,6 +1214,11 @@ void main()
 			const GLsizei mipW = static_cast<GLsizei>(std::max(1u, width));
 			const GLsizei mipH = static_cast<GLsizei>(std::max(1u, height));
 			const D3DFORMAT fmt = static_cast<D3DFORMAT>(format);
+			if (level == 0)
+			{
+				slot->width = width;
+				slot->height = height;
+			}
 
 			if (fmt == D3DFMT_DXT1)
 			{
@@ -1298,13 +1317,19 @@ void main()
 			}
 			// A rejected upload (size/format/out of memory) must not report
 			// success: the facade keeps the texture dirty for a retry (B04).
-			return !CheckGLError("UploadTextureLevel");
+			const bool uploaded = !CheckGLError("UploadTextureLevel");
+			slot->uploadFailed = !uploaded;
+			return uploaded;
 		}
 
 		bool GLRenderBackend::FinalizeTexture(RenderHandle texture, uint32_t maxLevel)
 		{
 			ResourceSlot* slot = Lookup(texture, ResourceKind::Texture);
-			if (!slot || !slot->glName) return false;
+			if (!slot || !slot->glName)
+			{
+				if (slot) slot->uploadFailed = true;
+				return false;
+			}
 			DrainGLErrors("FinalizeTexture");
 
 			glBindTexture(GL_TEXTURE_2D, slot->glName);
@@ -1320,7 +1345,9 @@ void main()
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-			return !CheckGLError("FinalizeTexture");
+			const bool finalized = !CheckGLError("FinalizeTexture");
+			slot->uploadFailed = !finalized;
+			return finalized;
 		}
 
 		void GLRenderBackend::EnsureFramebuffer()
@@ -1352,6 +1379,9 @@ void main()
 		{
 			EnsureDefaultFramebuffer();
 			m_targetNoop = false;
+			m_targetFailed = false;
+			m_boundColorWidth = m_boundColorHeight = 0;
+			m_boundDepthWidth = m_boundDepthHeight = 0;
 			glBindFramebuffer(GL_FRAMEBUFFER, m_defaultFramebuffer);
 		}
 
@@ -1365,12 +1395,45 @@ void main()
 				return;
 			}
 
+			if (slot->uploadFailed)
+			{
+				// A recognised texture whose allocation/upload failed: the
+				// target is invalid (not the intentional storage-less no-op
+				// and not the default target). Clear/Draw return false and
+				// leave every framebuffer untouched (B04).
+				m_targetFailed = true;
+				m_targetNoop = false;
+				return;
+			}
+
 			EnsureFramebuffer();
+			m_targetFailed = false;
 			m_targetNoop = slot->glName == 0; // no storage yet: documented no-op target
+			m_boundColorWidth = slot->width;
+			m_boundColorHeight = slot->height;
+			m_boundDepthWidth = 0;
+			m_boundDepthHeight = 0;
 			glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
 			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, slot->glName, 0);
+			RefreshTargetValidity();
+		}
+
+		// An attachment set that makes the FBO incomplete (e.g. colour/depth
+		// size mismatch) is a real target setup failure (B04): Clear/Draw
+		// return false instead of dropping the operation.
+		void GLRenderBackend::RefreshTargetValidity()
+		{
+			if (m_targetNoop)
+			{
+				m_targetFailed = false;
+				return;
+			}
+			m_targetFailed = glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE;
+			if (!m_targetFailed && m_boundColorWidth && m_boundDepthWidth &&
+				(m_boundColorWidth != m_boundDepthWidth || m_boundColorHeight != m_boundDepthHeight))
+				m_targetFailed = true;
 		}
 
 		void GLRenderBackend::BindDepthStencil(RenderHandle depthStencil)
@@ -1380,8 +1443,11 @@ void main()
 			if (!slot) return;
 
 			EnsureFramebuffer();
+			m_boundDepthWidth = slot->width;
+			m_boundDepthHeight = slot->height;
 			glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
 			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, slot->glName);
+			RefreshTargetValidity();
 		}
 
 		void GLRenderBackend::BindDepthTexture(RenderHandle depthTexture)
@@ -1391,8 +1457,11 @@ void main()
 			if (!slot) return;
 
 			EnsureFramebuffer();
+			m_boundDepthWidth = slot->width;
+			m_boundDepthHeight = slot->height;
 			glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, slot->glName, 0);
+			RefreshTargetValidity();
 		}
 
 		bool GLRenderBackend::EnsureDepthOfFieldProgram()
@@ -1611,6 +1680,7 @@ void main()
 													  const DepthOfFieldParams& params,
 													  uint32_t width, uint32_t height)
 		{
+			if (m_targetFailed) return false;
 			EnsureDefaultFramebuffer();
 			if (!EnsureDepthOfFieldProgram()) return false;
 			DrainGLErrors("PostProcessDepthOfField");
@@ -1737,6 +1807,8 @@ void main()
 			// reports only what this clear raised (B04).
 			DrainGLErrors("Clear");
 			EnsureDefaultFramebuffer();
+			if (m_targetFailed)
+				return false;
 			// Bound target has no storage: the clear is a documented no-op.
 			if (m_targetNoop)
 				return true;
@@ -2327,6 +2399,10 @@ void main()
 		{
 			auto drawWithState = [this, &call](const RenderState& state, bool writeAlpha) -> bool
 			{
+				// Invalid bound target (failed allocation): fail the draw
+				// instead of drawing somewhere else (B04).
+				if (m_targetFailed)
+					return false;
 				// Bound target has no storage: the draw is the documented no-op.
 				if (m_targetNoop)
 					return true;

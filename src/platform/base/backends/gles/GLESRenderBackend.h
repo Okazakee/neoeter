@@ -77,11 +77,16 @@ namespace eterbase
 						uint32_t generation = 0;
 						ResourceKind kind = ResourceKind::Texture;
 						bool used = false;
-				};
+						// See GLRenderBackend::ResourceSlot::uploadFailed (B04).
+						bool uploadFailed = false;
+						uint32_t width = 0;
+						uint32_t height = 0;
+						};
 
 				ResourceSlot* Lookup(RenderHandle handle, ResourceKind kind);
 				void EnsureFramebuffer();
 				void EnsureDefaultFramebuffer();
+				void RefreshTargetValidity();
 				void EnsureCaps() const;
 				void EnsureSamplers();
 				bool EnsureProgram();
@@ -97,6 +102,12 @@ namespace eterbase
 				// framebuffer is incomplete by construction and draws/clears
 				// against it are the documented no-op (B04).
 				bool m_targetNoop = false;
+				// Bound target invalid (failed allocation): Clear/Draw fail (B04).
+				bool m_targetFailed = false;
+				uint32_t m_boundColorWidth = 0;
+				uint32_t m_boundColorHeight = 0;
+				uint32_t m_boundDepthWidth = 0;
+				uint32_t m_boundDepthHeight = 0;
 				mutable bool m_capsLoaded = false;
 				mutable RenderCaps m_caps{};
 				mutable bool m_borderClampSupported = false;

@@ -246,10 +246,14 @@ class IRenderBackend
 		// Render targets and frame. The Bind* entry points are best-effort and
 		// return no status (D3D9's SetRenderTarget / SetDepthStencilSurface /
 		// SetTexture accept an unknown or destroyed object as a no-op and
-		// return S_OK): an unknown colour handle restores the default target,
-		// an unusable depth handle is ignored, and a colour handle without
-		// storage leaves the target incomplete so Clear/Draw report failure
-		// instead of drawing somewhere else.
+		// return S_OK): an unknown or destroyed handle restores the default
+		// target and an unusable depth handle is ignored. A bound colour
+		// texture with no storage (never uploaded) is a documented no-op
+		// target: Clear and Draw succeed without touching another target. A
+		// colour texture whose upload/allocation failed, a mip-chained colour
+		// texture on Vulkan, or a colour/depth attachment size mismatch leave
+		// the target invalid: Clear and Draw return false (façade E_FAIL) and
+		// no other target is modified.
 		virtual void BindDefaultRenderTarget() = 0;
 		virtual void BindRenderTarget(RenderHandle colorTexture) = 0;
 		virtual void BindDepthStencil(RenderHandle depthStencil) = 0;
@@ -263,8 +267,10 @@ class IRenderBackend
 		// exception). D3DCLEAR_STENCIL is a no-op on every backend because no
 		// depth attachment carries a stencil aspect (GL/GLES depth16, Vulkan
 		// D32_SFLOAT) and Caps().twoSidedStencil is false. Returns false when
-		// the backend could not record/clear (device or target setup failure),
+		// the backend could not record/clear or the bound target is invalid
+		// (device, target setup, failed allocation or attachment mismatch),
 		// which the façade surfaces as E_FAIL instead of dropping the clear.
+		// A documented storage-less no-op target still returns true untouched.
 		virtual bool Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil) = 0;
 
 		// False when the frame could not begin (device/target setup, swapchain

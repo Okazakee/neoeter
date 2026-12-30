@@ -41,6 +41,7 @@ namespace
 			bool resize = false;
 			int holdSeconds = 0;
 			bool skip = false;
+			const char* fault = nullptr;
 	};
 
 	constexpr uint32_t kBackground = 0xFF101820;
@@ -138,7 +139,11 @@ int main(int argc, char** argv)
 			options.resize = true;
 		else if (std::strcmp(argv[i], "--hold") == 0 && i + 1 < argc)
 			options.holdSeconds = std::atoi(argv[++i]);
+		else if (std::strcmp(argv[i], "--fault") == 0 && i + 1 < argc)
+			options.fault = argv[++i];
 	}
+	if (options.fault)
+		setenv("OPENMT2_VK_FAULT", options.fault, 1);
 
 	if (SDL_Init(SDL_INIT_VIDEO) != 0)
 	{
@@ -197,6 +202,130 @@ int main(int argc, char** argv)
 
 	Renderer renderer;
 	const uint32_t quadColor = D3DCOLOR_ARGB(255, 220, 60, 60);
+	if (options.fault)
+	{
+		// B05 fault-injection witnesses: every failure path must either recover
+		// the acquired image/semaphore or latch the frame state, and every
+		// later submission must be blocked until teardown.
+		const char* fault = options.fault;
+		auto drawFrame = [&](int w, int h) -> bool
+		{
+			ResetState(renderer, w, h);
+			if (FAILED(renderer.Device()->BeginScene())) return false;
+			renderer.Device()->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, kBackground, 1.0f, 0);
+			renderer.DrawQuad(w * 0.10f, h * 0.10f, w * 0.45f, h * 0.45f, quadColor);
+			STATEMANAGER.EndScene();
+			return true;
+		};
+		auto blockAll = [&]() -> bool
+		{
+			// A latched failure blocks every further submission.
+			if (SUCCEEDED(renderer.Device()->BeginScene())) return false;
+			if (backend.Present()) return false;
+			return true;
+		};
+		if (!std::strcmp(fault, "drain_wait"))
+		{
+			// Device creation left a recorded frame without Present: this
+			// BeginFrame drains it and hits the injected wait failure.
+			if (SUCCEEDED(renderer.Device()->BeginScene()) || !blockAll())
+			{
+				std::printf("[FAIL] drain_wait: failure not latched\n");
+				return 1;
+			}
+			std::printf("[PASS] B05 drain wait failure latched (further frames blocked)\n");
+		}
+		else if (!std::strcmp(fault, "present_wait"))
+		{
+			if (!drawFrame(width, height) || backend.Present())
+			{
+				std::printf("[FAIL] present_wait: Present did not fail\n");
+				return 1;
+			}
+			if (!blockAll())
+			{
+				std::printf("[FAIL] present_wait: failure not latched\n");
+				return 1;
+			}
+			std::printf("[PASS] B05 present wait failure latched (further frames blocked)\n");
+		}
+		else if (!std::strcmp(fault, "acquire_out_of_date"))
+		{
+			if (!drawFrame(width, height))
+			{
+				std::printf("[FAIL] acquire_out_of_date: first BeginScene did not recover\n");
+				return 1;
+			}
+			if (!backend.Present())
+			{
+				std::printf("[FAIL] acquire_out_of_date: present after recovery failed\n");
+				return 1;
+			}
+			if (!drawFrame(width, height) || !backend.Present())
+			{
+				std::printf("[FAIL] acquire_out_of_date: second frame failed\n");
+				return 1;
+			}
+			std::printf("[PASS] B05 OUT_OF_DATE acquire recreated the swapchain and rendered\n");
+		}
+		else if (!std::strcmp(fault, "acquire_fail"))
+		{
+			if (SUCCEEDED(renderer.Device()->BeginScene()) || !blockAll())
+			{
+				std::printf("[FAIL] acquire_fail: failure not latched\n");
+				return 1;
+			}
+			std::printf("[PASS] B05 acquire failure latched (further frames blocked)\n");
+		}
+		else if (!std::strcmp(fault, "record_fail"))
+		{
+			// Post-acquire recording failure: the acquired image/semaphore is
+			// recovered and the next frame succeeds through a fresh swapchain.
+			if (SUCCEEDED(renderer.Device()->BeginScene()))
+			{
+				std::printf("[FAIL] record_fail: first BeginScene did not fail\n");
+				return 1;
+			}
+			if (!drawFrame(width, height) || !backend.Present())
+			{
+				std::printf("[FAIL] record_fail: frame after recovery failed\n");
+				return 1;
+			}
+			std::printf("[PASS] B05 post-acquire record failure recovered the image and semaphore\n");
+		}
+		else if (!std::strcmp(fault, "recreate_fail"))
+		{
+			if (!drawFrame(width, height) || !backend.Present())
+			{
+				std::printf("[FAIL] recreate_fail: initial frame failed\n");
+				return 1;
+			}
+			SDL_SetWindowResizable(window, SDL_TRUE);
+			SDL_SetWindowSize(window, width + 80, height + 60);
+			for (int i = 0; i < 50; ++i)
+			{
+				SDL_Event event;
+				while (SDL_PollEvent(&event)) {}
+				SDL_Delay(10);
+			}
+			if (SUCCEEDED(renderer.Device()->BeginScene()) || !blockAll())
+			{
+				std::printf("[FAIL] recreate_fail: failure not latched\n");
+				return 1;
+			}
+			std::printf("[PASS] B05 swapchain recreate failure latched (further frames blocked)\n");
+		}
+		else
+		{
+			std::printf("[FAIL] unknown fault %s\n", fault);
+			return 1;
+		}
+		device.Destroy();
+		SDL_DestroyWindow(window);
+		Platform_ResetRenderBackend();
+		SDL_Quit();
+		return 0;
+	}
 	// Every Present() result is checked: a failed submit/present/wait must fail
 	// the test instead of being discarded (P1-6 B05).
 	auto presentFrame = [&](const char* what) -> bool
@@ -243,8 +372,14 @@ int main(int argc, char** argv)
 		SDL_GetWindowSize(window, &actualWidth, &actualHeight);
 		std::printf("[info] resize requested %dx%d, window reports %dx%d (event %s)\n", newWidth, newHeight,
 					actualWidth, actualHeight, resized ? "seen" : "timeout");
-		width = actualWidth > 0 ? actualWidth : newWidth;
-		height = actualHeight > 0 ? actualHeight : newHeight;
+		if (!resized || actualWidth != newWidth || actualHeight != newHeight)
+		{
+			std::printf("[FAIL] resize did not reach the requested extent (%dx%d)\n",
+						actualWidth, actualHeight);
+			return 1;
+		}
+		width = actualWidth;
+		height = actualHeight;
 
 		DrawScene(renderer, backend, width, height);
 		std::vector<uint32_t> pixels(static_cast<size_t>(width) * height);

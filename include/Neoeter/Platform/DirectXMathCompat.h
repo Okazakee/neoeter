@@ -2493,6 +2493,10 @@ class IDirect3DDevice9 : public IDirect3DResource9
 		float m_fogDensity;
 		bool m_rangeFogEnable;
 		bool m_inRenderTarget;
+		// Set when SetRenderTarget was given a recognised texture whose lazy
+		// upload failed: the target is invalid, so Clear/Draw fail instead of
+		// silently rendering to the default target (B04).
+		bool m_renderTargetFailed;
 		D3DMATERIAL9 m_material;
 		DWORD m_fvf;
 		D3DVIEWPORT9 m_viewport;

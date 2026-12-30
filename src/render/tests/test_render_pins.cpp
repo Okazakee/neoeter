@@ -733,11 +733,16 @@ int main()
 		if (SUCCEEDED(createHr) && huge)
 		{
 			D3DLOCKED_RECT locked = {};
-			HRESULT unlockHr = E_FAIL;
+			HRESULT unlockHr = S_OK;
+			bool unlockCalled = false;
 			if (SUCCEEDED(huge->LockRect(0, &locked, nullptr, 0)))
+			{
+				unlockCalled = true;
 				unlockHr = huge->UnlockRect(0);
-			std::printf("[info] %s oversize upload unlock=0x%08x\n", rendererTag, (unsigned)unlockHr);
-			TEST_ASSERT_MSG(unlockHr == E_FAIL,
+			}
+			std::printf("[info] %s oversize upload unlock=0x%08x called=%d\n", rendererTag,
+					(unsigned)unlockHr, unlockCalled ? 1 : 0);
+			TEST_ASSERT_MSG(unlockCalled && unlockHr == E_FAIL,
 							"an upload wider than maxTextureSize must fail through UnlockRect");
 			huge->Release();
 		}

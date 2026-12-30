@@ -26,14 +26,21 @@
 #include <tuple>
 #include <vector>
 
-namespace eterbase
-{
-	namespace vk
+	namespace eterbase
 	{
-		namespace
+		namespace vk
 		{
+			namespace
+			{
+				// Fault injection for the B05 frame-safety witnesses: only the
+				// exact named fault changes behaviour.
+				bool VkFault(const char* name)
+				{
+					const char* v = std::getenv("OPENMT2_VK_FAULT");
+					return v && name && std::strcmp(v, name) == 0;
+				}
 
-			// Per-frame ring capacity: a measured in-game frame peaks at 2020
+// Per-frame ring capacity: a measured in-game frame peaks at 2020
 			// uniform slots and 15.5 MiB of vertex/index data once the map has
 			// streamed its chunks in (the 16 MiB ring dropped the whole world
 			// pass a few frames later), so keep a 4x / 2x margin.
@@ -538,6 +545,10 @@ namespace eterbase
 				uint32_t width = 0;
 				uint32_t height = 0;
 				uint32_t mipLevels = 1;
+				// B04: a failed upload/allocation is distinct from a never
+				// uploaded (storage-less) seam texture, which is the
+				// documented no-op target.
+				bool failed = false;
 				// Bumped every time FinalizeTexture swaps the image view (mip
 				// chain recreated); descriptor-set cache keys include it so a
 				// cached set never points at a replaced (pending-destroy) view.
@@ -597,6 +608,9 @@ namespace eterbase
 				VkCommandBuffer cmd = VK_NULL_HANDLE;
 				bool cmdRecording = false;
 				bool renderPassActive = false;
+				// Latched after a failed frame/device operation: blocks every
+				// further submission until teardown (B05).
+				bool frameFailed = false;
 				bool deviceReady = false;
 				bool deviceFailed = false;
 
@@ -612,7 +626,9 @@ namespace eterbase
 				VkImageLayout offscreenDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
 				// Desired render target (D3D render-target state).
-				enum class TargetKind : uint32_t { Default = 0, Texture = 1, Incomplete = 2 };
+				// Noop = intentional storage-less no-op target; Invalid = failed
+				// allocation/bind or failed target setup (B04).
+				enum class TargetKind : uint32_t { Default = 0, Texture = 1, Noop = 2, Invalid = 3 };
 				enum class DepthAttach : uint32_t { None = 0, Default = 1, Resource = 2 };
 				TargetKind targetKind = TargetKind::Default;
 				uint32_t targetColorId = 0;
@@ -1426,6 +1442,7 @@ namespace eterbase
 				{
 						bool valid = false;
 						bool incomplete = false;
+						bool invalid = false;
 						bool swap = false;
 						VkImage colorImage = VK_NULL_HANDLE;
 						VkImageView colorView = VK_NULL_HANDLE;
@@ -1450,10 +1467,16 @@ namespace eterbase
 				bool ResolveTarget(ResolvedTarget& t)
 				{
 					t = ResolvedTarget{};
-					if (targetKind == TargetKind::Incomplete)
+					if (targetKind == TargetKind::Noop)
 					{
 						t.valid = true;
 						t.incomplete = true;
+						return true;
+					}
+					if (targetKind == TargetKind::Invalid)
+					{
+						t.valid = true;
+						t.invalid = true;
 						return true;
 					}
 					if (targetKind == TargetKind::Texture)
@@ -1469,7 +1492,10 @@ namespace eterbase
 								 slot->texture.width == 0 || slot->texture.height == 0)
 						{
 							t.valid = true;
-							t.incomplete = true;
+							if (slot->texture.failed)
+								t.invalid = true;
+							else
+								t.incomplete = true;
 							return true;
 						}
 						else if (slot->texture.mipLevels > 1)
@@ -1478,7 +1504,8 @@ namespace eterbase
 							// every level, and a framebuffer attachment view
 							// must have levelCount 1: a mip-chained texture is
 							// not a valid colour target (documented exception,
-							// N04). Draws and clears against it fail honestly.
+							// N04). This is a real setup failure (B04), not the
+							// storage-less no-op.
 							if (!mipTargetWarned)
 							{
 								mipTargetWarned = true;
@@ -1487,7 +1514,7 @@ namespace eterbase
 											 "draws and clears against it are rejected\n");
 							}
 							t.valid = true;
-							t.incomplete = true;
+							t.invalid = true;
 							return true;
 						}
 						else
@@ -1508,7 +1535,7 @@ namespace eterbase
 								{
 									if (d->depth.width != t.width || d->depth.height != t.height)
 									{
-										t.incomplete = true;
+										t.invalid = true;
 										return true;
 									}
 									t.depthImage = d->depth.image;
@@ -1539,7 +1566,7 @@ namespace eterbase
 							{
 								if (d->depth.width != t.width || d->depth.height != t.height)
 								{
-									t.incomplete = true;
+									t.invalid = true;
 									return true;
 								}
 								t.depthImage = d->depth.image;
@@ -1580,7 +1607,7 @@ namespace eterbase
 							{
 								if (d->depth.width != t.width || d->depth.height != t.height)
 								{
-									t.incomplete = true;
+									t.invalid = true;
 									return true;
 								}
 								t.depthImage = d->depth.image;
@@ -1780,11 +1807,62 @@ namespace eterbase
 
 				bool RecreateSwapchain()
 				{
-					if (!surface) return false;
+					if (!surface) { frameFailed = true; return false; }
 					if (cmdRecording || renderPassActive) return false;
-					vkDeviceWaitIdle(device);
+					const VkResult idle = vkDeviceWaitIdle(device);
+					if (idle != VK_SUCCESS)
+					{
+						std::fprintf(stderr, "[VK] RecreateSwapchain: vkDeviceWaitIdle failed: %d\n", (int)idle);
+						frameFailed = true;
+						return false;
+					}
+					if (VkFault("recreate_fail"))
+					{
+						std::fprintf(stderr, "[VK] RecreateSwapchain failed (fault injected)\n");
+						frameFailed = true;
+						return false;
+					}
 					DestroySwapchain();
-					return CreateSwapchain(swapWidth, swapHeight);
+					if (!CreateSwapchain(swapWidth, swapHeight))
+					{
+						std::fprintf(stderr, "[VK] RecreateSwapchain: CreateSwapchain failed\n");
+						frameFailed = true;
+						return false;
+					}
+					return true;
+				}
+
+				bool FrameBlocked(const char* where)
+				{
+					if (!frameFailed) return false;
+					std::fprintf(stderr, "[VK] %s blocked: previous frame failure latched\n", where);
+					return true;
+				}
+
+				// Post-acquire failure recovery: consume the imageAvailable
+				// semaphore with an empty submit, wait for it, and mark the
+				// swapchain for recreation (B05).
+				bool RecoverAcquiredImage()
+				{
+					if (!swapAcquired) return true;
+					VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+					VkSubmitInfo rec{};
+					rec.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+					rec.waitSemaphoreCount = 1;
+					rec.pWaitSemaphores = &imageAvailable;
+					rec.pWaitDstStageMask = &waitStage;
+					const VkResult submitResult = vkQueueSubmit(queue, 1, &rec, VK_NULL_HANDLE);
+					const VkResult waitResult = submitResult == VK_SUCCESS ? vkQueueWaitIdle(queue) : submitResult;
+					swapAcquired = false;
+					presenting = false;
+					swapchainDirty = true;
+					if (submitResult != VK_SUCCESS || waitResult != VK_SUCCESS)
+					{
+						std::fprintf(stderr, "[VK] acquired image recovery failed submit=%d wait=%d\n",
+									 (int)submitResult, (int)waitResult);
+						return false;
+					}
+					return true;
 				}
 
 				bool EnsureRecording()
@@ -1848,20 +1926,23 @@ namespace eterbase
 					return !(colorImage && colorView && targetWidth > 0 && targetHeight > 0);
 				}
 
-				// The bound seam target has no storage (an incomplete texture):
-				// draws and clears against it are the documented no-op (B04).
-				bool BoundTargetIncomplete()
+				// The bound seam target has no storage (a never-uploaded
+				// texture): draws and clears against it are the documented
+				// no-op (B04). A failed allocation or invalid setup is NOT
+				// this state (ResolvedTarget::invalid).
+				bool BoundTargetNoop()
 				{
 					ResolvedTarget t;
-					return ResolveTarget(t) && t.valid && t.incomplete;
+					return ResolveTarget(t) && t.valid && t.incomplete && !t.invalid;
 				}
 
 				bool BeginRenderPassIfNeeded()
 				{
+					if (frameFailed) return false;
 					if (!EnsureRecording()) return false;
 					ResolvedTarget t;
 					if (!ResolveTarget(t) || !t.valid) return false;
-					if (t.incomplete) return false;
+					if (t.invalid || t.incomplete) return false;
 					const VkFormat depthFmt = t.depthView ? depthFormat : VK_FORMAT_UNDEFINED;
 					if (renderPassActive)
 					{
@@ -2489,9 +2570,7 @@ namespace eterbase
 											? "Validation Error"
 											: "Validation Warning";
 					(void)level;
-					// The layer message already carries its "Validation Error:" /
-					// "VUID-..." prefix; print it verbatim for the log greps.
-					std::fprintf(stderr, "%s\n", (data && data->pMessage) ? data->pMessage : "(no message)");
+					// The layer message already carries its "Validation Error:" /\n					// "VUID-..." prefix; print it verbatim for the log greps.\n					std::fprintf(stderr, "%s\n", (data && data->pMessage) ? data->pMessage : "(no message)");
 					return VK_FALSE;
 				}
 
@@ -2824,6 +2903,7 @@ namespace eterbase
 					dummySlotIndex = 0xFFFFFFFFu;
 
 					deviceReady = true;
+					frameFailed = false;
 					return true;
 				}
 
@@ -3218,6 +3298,7 @@ namespace eterbase
 			const RenderCaps caps = Caps();
 			if (caps.maxTextureSize && (width > caps.maxTextureSize || height > caps.maxTextureSize))
 			{
+				slot->texture.failed = true;
 				std::fprintf(stderr, "[VK] texture upload rejected: %ux%u exceeds maxTextureSize %u\n",
 							 width, height, caps.maxTextureSize);
 				return false;
@@ -3226,6 +3307,7 @@ namespace eterbase
 			std::vector<uint8_t> rgba;
 			if (!ConvertTextureToRgba(format, width, height, data, dataSize, rgba))
 			{
+				slot->texture.failed = true;
 				std::fprintf(stderr, "[VK] unsupported texture format %u\n", (unsigned)format);
 				return false;
 			}
@@ -3256,6 +3338,7 @@ namespace eterbase
 											 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
 											 VK_IMAGE_ASPECT_COLOR_BIT, tex.image, tex.memory, tex.view))
 					{
+						tex.failed = true;
 						std::fprintf(stderr, "[VK] failed to create the texture image (%ux%u)\n", width, height);
 						return false;
 					}
@@ -3293,6 +3376,7 @@ namespace eterbase
 							tex.memory = VK_NULL_HANDLE;
 							tex.view = VK_NULL_HANDLE;
 							tex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+							tex.failed = true;
 							// A retry creates a fresh image/view; the bump keeps
 							// any descriptor set cached for the dead view out of
 							// the cache (N04).
@@ -3301,6 +3385,7 @@ namespace eterbase
 							return false;
 						}
 						tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+						tex.failed = false;
 						break;
 					}
 				}
@@ -3318,6 +3403,7 @@ namespace eterbase
 			{
 				// Level 0 was never created (upload failure): the texture is unusable.
 				tex.hasMips = wantMips;
+				tex.failed = true;
 				return false;
 			}
 			if (!m_impl->EnsureDevice()) return false;
@@ -3339,6 +3425,7 @@ namespace eterbase
 										 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
 										 VK_IMAGE_ASPECT_COLOR_BIT, image, memory, view, mipLevels))
 				{
+					tex.failed = true;
 					std::fprintf(stderr, "[VK] failed to recreate the texture mip chain\n");
 					return false;
 				}
@@ -3347,6 +3434,7 @@ namespace eterbase
 					vkDestroyImageView(m_impl->device, view, nullptr);
 					vkDestroyImage(m_impl->device, image, nullptr);
 					vkFreeMemory(m_impl->device, memory, nullptr);
+					tex.failed = true;
 					std::fprintf(stderr, "[VK] failed to upload the texture mip chain\n");
 					return false;
 				}
@@ -3360,20 +3448,26 @@ namespace eterbase
 				tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 				tex.viewEpoch += 1;
 				tex.hasMips = wantMips;
+				tex.failed = false;
 				return true;
 			}
 			tex.hasMips = wantMips;
 			if (!wantMips)
+			{
+				tex.failed = false;
 				return true;
+			}
 			// Same chain size: unlock may have overwritten lower mip levels, so
 			// reupload every stored level into the existing image (the old code
 			// returned early and kept stale lower mips).
 			if (!m_impl->UploadLevelsToImage(tex.image, tex.layout, tex.levels, mipLevels))
 			{
+				tex.failed = true;
 				std::fprintf(stderr, "[VK] failed to reupload mip levels\n");
 				return false;
 			}
 			tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			tex.failed = false;
 			return true;
 		}
 
@@ -3398,12 +3492,22 @@ namespace eterbase
 				BindDefaultRenderTarget();
 				return;
 			}
+			if (slot->texture.failed)
+			{
+				// A recognised texture whose upload/allocation failed: invalid
+				// target, not the storage-less no-op and not the default target
+				// (B04).
+				m_impl->targetKind = Impl::TargetKind::Invalid;
+				m_impl->targetDepth = Impl::DepthAttach::None;
+				return;
+			}
 			if (!slot->texture.image || !slot->texture.view ||
 				slot->texture.width == 0 || slot->texture.height == 0)
 			{
-				// A colour texture without storage (never uploaded) behaves like an
-				// incomplete FBO: draws and clears against it are no-ops.
-				m_impl->targetKind = Impl::TargetKind::Incomplete;
+				// A colour texture without storage (never uploaded) behaves like
+				// an incomplete FBO: draws and clears against it are the
+				// documented no-op.
+				m_impl->targetKind = Impl::TargetKind::Noop;
 				m_impl->targetDepth = Impl::DepthAttach::None;
 				return;
 			}
@@ -3436,7 +3540,8 @@ namespace eterbase
 														  const DepthOfFieldParams& params,
 														  uint32_t width, uint32_t height)
 		{
-			if (!width || !height) return false;
+						if (m_impl->FrameBlocked("PostProcessDepthOfField")) return false;
+if (!width || !height) return false;
 			if (!m_impl->EnsureDevice()) return false;
 			ResourceSlot* color = m_impl->Lookup(colorTexture, ResourceKind::Texture);
 			ResourceSlot* depth = m_impl->Lookup(depthTexture, ResourceKind::DepthTexture);
@@ -3446,7 +3551,7 @@ namespace eterbase
 			if (!m_impl->EnsureRecording()) return false;
 
 			Impl::ResolvedTarget target;
-			if (!m_impl->ResolveTarget(target) || !target.valid || target.incomplete) return false;
+			if (!m_impl->ResolveTarget(target) || !target.valid || target.incomplete || target.invalid) return false;
 			// The scene and depth sources cannot be the destination attachments.
 			if (target.colorView == color->texture.view) return false;
 			if (target.depthView && target.depthView == depth->depth.view) return false;
@@ -3523,6 +3628,7 @@ namespace eterbase
 
 		bool VulkanRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
 		{
+			if (m_impl->FrameBlocked("Clear")) return false;
 			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording())
 			{
 				std::fprintf(stderr, "[VK] Clear failed: device or command buffer unavailable\n");
@@ -3532,8 +3638,8 @@ namespace eterbase
 			{
 				// Expected during device creation (no target yet) and for a seam
 				// texture without storage (documented no-op target): neither is
-				// a failure (B04).
-				if (m_impl->AwaitingFirstTarget() || m_impl->BoundTargetIncomplete()) return true;
+				// a failure (B04). Failed allocations and invalid setups fail.
+				if (m_impl->AwaitingFirstTarget() || m_impl->BoundTargetNoop()) return true;
 				std::fprintf(stderr, "[VK] Clear failed: no renderable target (render pass setup)\n");
 				return false;
 			}
@@ -3577,6 +3683,7 @@ namespace eterbase
 				std::fprintf(stderr, "[VK] BeginFrame failed: no device\n");
 				return false;
 			}
+			if (m_impl->FrameBlocked("BeginFrame")) return false;
 			// A previous frame may have been recorded without a Present (e.g. the
 			// device's initial Clear): close it so the command buffer is free.
 			if (m_impl->renderPassActive)
@@ -3586,6 +3693,7 @@ namespace eterbase
 				if (vkEndCommandBuffer(m_impl->cmd) != VK_SUCCESS)
 				{
 					m_impl->cmdRecording = false;
+					m_impl->frameFailed = true;
 					std::fprintf(stderr, "[VK] BeginFrame failed: vkEndCommandBuffer (frame drain)\n");
 					return false;
 				}
@@ -3596,11 +3704,20 @@ namespace eterbase
 				submit.pCommandBuffers = &m_impl->cmd;
 				const VkResult submitResult = vkQueueSubmit(m_impl->queue, 1, &submit, VK_NULL_HANDLE);
 				const VkResult waitResult = submitResult == VK_SUCCESS ? vkQueueWaitIdle(m_impl->queue) : submitResult;
-				if (submitResult != VK_SUCCESS || waitResult != VK_SUCCESS)
+				bool drainFault = false;
+				if (submitResult == VK_SUCCESS && waitResult == VK_SUCCESS && VkFault("drain_wait"))
 				{
-					// Errors from the drain are reported instead of being
-					// dropped before the ring rewind (B05).
-					std::fprintf(stderr, "[VK] BeginFrame failed: frame drain submit=%d wait=%d\n",
+					std::fprintf(stderr, "[VK] BeginFrame drain wait failed (fault injected)\n");
+					drainFault = true;
+				}
+				if (submitResult != VK_SUCCESS || waitResult != VK_SUCCESS || drainFault)
+				{
+					// A failed drain means the frame did not retire: latch the
+					// failure so no frame rewinds the rings or reuses the command
+					// buffer until teardown (B05).
+					m_impl->frameFailed = true;
+					if (!drainFault)
+						std::fprintf(stderr, "[VK] BeginFrame failed: frame drain submit=%d wait=%d\n",
 								 (int)submitResult, (int)waitResult);
 					return false;
 				}
@@ -3658,8 +3775,25 @@ namespace eterbase
 			}
 
 			uint32_t index = 0;
-			VkResult result = vkAcquireNextImageKHR(m_impl->device, m_impl->swapchain, UINT64_MAX,
-													m_impl->imageAvailable, VK_NULL_HANDLE, &index);
+			VkResult result;
+			static bool s_outOfDateFaultFired = false;
+			static bool s_acquireFailFaultFired = false;
+			if (!s_outOfDateFaultFired && VkFault("acquire_out_of_date"))
+			{
+				s_outOfDateFaultFired = true;
+				std::fprintf(stderr, "[VK] swapchain acquire OUT_OF_DATE (fault injected)\n");
+				result = VK_ERROR_OUT_OF_DATE_KHR;
+			}
+			else if (!s_acquireFailFaultFired && VkFault("acquire_fail"))
+			{
+				s_acquireFailFaultFired = true;
+				std::fprintf(stderr, "[VK] swapchain acquire failed (fault injected)\n");
+				m_impl->frameFailed = true;
+				return false;
+			}
+			else
+				result = vkAcquireNextImageKHR(m_impl->device, m_impl->swapchain, UINT64_MAX,
+											  m_impl->imageAvailable, VK_NULL_HANDLE, &index);
 			if (result == VK_ERROR_OUT_OF_DATE_KHR)
 			{
 				// Recreate while nothing is being recorded: the acquire runs
@@ -3686,8 +3820,19 @@ namespace eterbase
 			}
 			// Recording starts after a successful acquire: an out-of-date
 			// reacquire never finds the command buffer in flight.
-			if (!m_impl->EnsureRecording())
+			static bool s_recordFailFired = false;
+			const bool injectRecordFail = !s_recordFailFired && VkFault("record_fail");
+			if (injectRecordFail) s_recordFailFired = true;
+			if (injectRecordFail || !m_impl->EnsureRecording())
 			{
+				// The image is acquired and imageAvailable is signalled: track
+				// the acquired image and consume the semaphore before failing
+				// (B05), or latch if recovery itself fails.
+				m_impl->swapImageIndex = index;
+				m_impl->swapAcquired = true;
+				m_impl->presenting = true;
+				const bool recovered = m_impl->RecoverAcquiredImage();
+				if (!recovered) m_impl->frameFailed = true;
 				std::fprintf(stderr, "[VK] BeginFrame failed: command buffer unavailable\n");
 				return false;
 			}
@@ -3716,6 +3861,7 @@ namespace eterbase
 		bool VulkanRenderBackend::Present()
 		{
 			if (!m_impl->EnsureDevice()) return false;
+			if (m_impl->FrameBlocked("Present")) return false;
 			if (!m_impl->swapchain || !m_impl->swapAcquired)
 			{
 				// Headless/unattached target: nothing to present is not a failure.
@@ -3736,6 +3882,7 @@ namespace eterbase
 				if (vkEndCommandBuffer(m_impl->cmd) != VK_SUCCESS)
 				{
 					std::fprintf(stderr, "[VK] vkEndCommandBuffer failed\n");
+					m_impl->frameFailed = true;
 					return false;
 				}
 				m_impl->cmdRecording = false;
@@ -3752,6 +3899,7 @@ namespace eterbase
 				if (vkQueueSubmit(m_impl->queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS)
 				{
 					std::fprintf(stderr, "[VK] vkQueueSubmit (present) failed\n");
+					m_impl->frameFailed = true;
 					return false;
 				}
 			}
@@ -3769,6 +3917,7 @@ namespace eterbase
 					std::fprintf(stderr, "[VK] Present failed: swapchain image transition\n");
 					m_impl->swapAcquired = false;
 					m_impl->presenting = false;
+					m_impl->frameFailed = true;
 					return false;
 				}
 			}
@@ -3784,24 +3933,31 @@ namespace eterbase
 			const bool outOfDate = result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR;
 			if (outOfDate)
 				m_impl->swapchainDirty = true;
-			const VkResult waitResult = vkQueueWaitIdle(m_impl->queue);
+			VkResult waitResult = vkQueueWaitIdle(m_impl->queue);
+			if (waitResult == VK_SUCCESS && VkFault("present_wait"))
+			{
+				std::fprintf(stderr, "[VK] Present wait failed (fault injected)\n");
+				waitResult = VK_ERROR_DEVICE_LOST;
+			}
 			m_impl->swapAcquired = false;
 			m_impl->presenting = false;
-			m_impl->FlushPendingDestroy();
+			if (waitResult != VK_SUCCESS)
+			{
+				// Check the wait BEFORE destroying pending resources: with the
+				// queue state unknown nothing may be proven retired (B05).
+				std::fprintf(stderr, "[VK] Present wait failed: %d\n", (int)waitResult);
+				m_impl->frameFailed = true;
+				return false;
+			}
 			if (result != VK_SUCCESS && !outOfDate)
 			{
 				// Out-of-date/suboptimal are expected swapchain states (recreated
 				// next BeginFrame); any other present result is a real failure.
 				std::fprintf(stderr, "[VK] vkQueuePresentKHR failed: %d\n", (int)result);
+				m_impl->frameFailed = true;
 				return false;
 			}
-			if (waitResult != VK_SUCCESS)
-			{
-				// The final wait result is part of the present result (B05): a
-				// failed wait means the frame did not retire.
-				std::fprintf(stderr, "[VK] Present wait failed: %d\n", (int)waitResult);
-				return false;
-			}
+			m_impl->FlushPendingDestroy();
 			return true;
 		}
 
@@ -3886,6 +4042,7 @@ namespace eterbase
 
 		bool VulkanRenderBackend::DrawOnce(const DrawCall& call, const RenderState& inputState, bool writeAlpha)
 		{
+			if (m_impl->FrameBlocked("Draw")) return false;
 			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording())
 			{
 				std::fprintf(stderr, "[VK] draw dropped: device or command buffer unavailable\n");
@@ -3894,8 +4051,9 @@ namespace eterbase
 			if (!m_impl->BeginRenderPassIfNeeded())
 			{
 				// Seam texture without storage as the bound target: the draw is
-				// the documented no-op, not a failure (B04).
-				if (m_impl->BoundTargetIncomplete()) return true;
+				// the documented no-op, not a failure (B04). Failed allocations
+				// and invalid setups fail.
+				if (m_impl->BoundTargetNoop()) return true;
 				std::fprintf(stderr, "[VK] draw dropped: render pass unavailable\n");
 				return false;
 			}
@@ -4412,6 +4570,7 @@ namespace eterbase
 		bool VulkanRenderBackend::Readback(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
 										   uint32_t* outArgb)
 		{
+			if (m_impl->FrameBlocked("Readback")) return false;
 			if (!outArgb || !width || !height) return false;
 			if (!m_impl->EnsureDevice() || !m_impl->EnsureRecording()) return false;
 			if (!m_impl->curColorImage) return false;
@@ -4472,7 +4631,7 @@ namespace eterbase
 			std::fprintf(stderr, "[dbg] readback wait\n");
 			VkResult waitResult = vkQueueWaitIdle(m_impl->queue);
 			std::fprintf(stderr, "[dbg] readback done\n");
-			if (waitResult != VK_SUCCESS) { std::fprintf(stderr, "[VK] vkQueueWaitIdle failed: %d\n", (int)waitResult); return false; }
+			if (waitResult != VK_SUCCESS) { std::fprintf(stderr, "[VK] vkQueueWaitIdle failed: %d\n", (int)waitResult); m_impl->frameFailed = true; return false; }
 			m_impl->FlushPendingDestroy();
 
 			const uint8_t* pixels = static_cast<const uint8_t*>(m_impl->stagingMapped);

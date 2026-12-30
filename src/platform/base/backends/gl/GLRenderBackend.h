@@ -69,11 +69,19 @@ namespace eterbase
 						uint32_t generation = 0;
 						ResourceKind kind = ResourceKind::Texture;
 						bool used = false;
-				};
+						// A texture upload/allocation failed (B04). Distinct from
+						// a never-uploaded seam texture (glName 0, uploadFailed
+						// false = documented no-op target): a failed allocation
+						// bound as a colour target fails Clear/Draw.
+						bool uploadFailed = false;
+						uint32_t width = 0;
+						uint32_t height = 0;
+						};
 
 				ResourceSlot* Lookup(RenderHandle handle, ResourceKind kind);
 				void EnsureFramebuffer();
 				void EnsureDefaultFramebuffer();
+				void RefreshTargetValidity();
 				void EnsureCaps() const;
 				bool EnsureDepthOfFieldProgram();
 				bool EnsureCombineProgram();
@@ -93,6 +101,13 @@ namespace eterbase
 				// against it are the documented no-op (not a GL failure), so
 				// they skip the GL calls and report success (B04).
 				bool m_targetNoop = false;
+				// Bound colour target is invalid (failed allocation): Clear and
+				// Draw return false and leave every target untouched (B04).
+				bool m_targetFailed = false;
+				uint32_t m_boundColorWidth = 0;
+				uint32_t m_boundColorHeight = 0;
+				uint32_t m_boundDepthWidth = 0;
+				uint32_t m_boundDepthHeight = 0;
 				mutable bool m_capsLoaded = false;
 				mutable RenderCaps m_caps{};
 				bool m_samplerInit = false;
