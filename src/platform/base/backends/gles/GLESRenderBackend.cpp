@@ -15,6 +15,7 @@
 #include "GLESRenderBackend.h"
 
 #include <Neoeter/Platform/DirectXMathCompat.h>
+#include <Neoeter/Platform/Base/ShaderSource.h>
 
 #include <GLES3/gl3.h>
 
@@ -22,6 +23,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #ifndef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
 #define GL_COMPRESSED_RGB_S3TC_DXT1_EXT 0x83F0
@@ -233,330 +235,6 @@ namespace eterbase
 				n2[0] = cols[6]; n2[1] = cols[7]; n2[2] = cols[8]; n2[3] = 0.0f;
 			}
 
-			const char* kVertexShader = R"GLSL(#version 300 es
-precision highp float;
-
-layout(location = 0) in vec3 aPosition;
-layout(location = 1) in vec4 aColor;
-layout(location = 2) in vec2 aTexCoord;
-layout(location = 3) in vec3 aNormal;
-layout(location = 4) in vec2 aTexCoord1;
-
-uniform mat4 uProj;
-uniform mat4 uView;
-uniform mat4 uWorld;
-uniform mat4 uTexMatrix;
-uniform mat4 uTexMatrix1;
-uniform vec4 uPrimaryColor;
-uniform bool uHasColor;
-uniform bool uHasTexCoord;
-uniform vec4 uStage0Params; // x tci mode, y projected, z transform active, w vertex texcoords
-uniform vec4 uStage1Params; // x tci mode, y projected, z transform active, w vertex texcoords
-
-// Fixed-function lighting, mirroring the GL backend's GL_LIGHT/glMaterial
-// state; light positions and directions arrive in eye space.
-uniform bool uLighting;
-uniform bool uSpecularEnable;
-// D3DRS_RANGEFOGENABLE (vertex fog): the fog coordinate is the eye-space
-// distance instead of the eye-space depth.
-uniform bool uFogRange;
-uniform vec4 uGlobalAmbient;
-uniform vec4 uMatAmbient;
-uniform vec4 uMatDiffuse;
-uniform vec4 uMatEmissive;
-uniform vec4 uMatSpecular;
-uniform vec4 uMatPower;
-uniform vec4 uLightPos[8];
-uniform vec4 uLightDir[8];
-uniform vec4 uLightDiffuse[8];
-uniform vec4 uLightAmbient[8];
-uniform vec4 uLightSpecular[8];
-uniform vec4 uLightAtten[8];
-uniform vec4 uLightParam[8];
-uniform vec4 uNormalMat0;
-uniform vec4 uNormalMat1;
-uniform vec4 uNormalMat2;
-
-out vec4 vColor;
-out vec2 vTexCoord;
-out float vFogCoord;
-out vec2 vTexCoord1;
-
-vec4 FixedFunctionLighting(vec3 eyePos, vec3 objectNormal)
-{
-	mat3 normalMat = mat3(uNormalMat0.xyz, uNormalMat1.xyz, uNormalMat2.xyz);
-	vec3 n = normalize(normalMat * objectNormal);
-	vec3 color = uMatEmissive.rgb + uMatAmbient.rgb * uGlobalAmbient.rgb;
-	for (int i = 0; i < 8; ++i)
-	{
-		vec4 param = uLightParam[i];
-		if (param.z < 0.5)
-			continue;
-		vec4 pos = uLightPos[i];
-		vec3 toLight;
-		float att = 1.0;
-		if (pos.w < 0.5)
-		{
-			toLight = pos.xyz; // eye-space direction toward the light, already normalized
-		}
-		else
-		{
-			vec3 d = pos.xyz - eyePos;
-			float dist = length(d);
-			toLight = d / max(dist, 1e-20);
-			vec4 a = uLightAtten[i];
-			att = 1.0 / (a.x + a.y * dist + a.z * dist * dist);
-		}
-		float spot = 1.0;
-		vec4 dir = uLightDir[i];
-		if (dir.w > 0.5)
-		{
-			float c = dot(-toLight, dir.xyz);
-			spot = (c >= param.x) ? pow(max(c, 0.0), param.y) : 0.0;
-		}
-		float f = att * spot;
-		float ndl = max(dot(n, toLight), 0.0);
-		color += f * (uMatAmbient.rgb * uLightAmbient[i].rgb +
-					  uMatDiffuse.rgb * uLightDiffuse[i].rgb * ndl);
-		if (uSpecularEnable)
-		{
-			vec3 h = normalize(toLight + vec3(0.0, 0.0, 1.0));
-			float exponent = uMatPower.x;
-			float ndh = max(dot(n, h), 0.0);
-			float spec = (exponent <= 0.0) ? 1.0 : pow(ndh, exponent);
-			color += f * uMatSpecular.rgb * uLightSpecular[i].rgb * spec;
-		}
-	}
-	return vec4(clamp(color, 0.0, 1.0), uMatDiffuse.a);
-}
-
-// Texture coordinate generation, mirroring GLRenderBackend::ApplyState: the
-// stage texture matrix multiplies the generated (or vertex-provided)
-// coordinates. Mode values are the D3DTSS_TCI_* selector bits (TCI >> 16):
-// 0 passthru, 1 cameraspace-normal, 2 cameraspace-position,
-// 3 cameraspace-reflection, 4 spheremap.
-vec2 StageTexCoord(vec2 vertexCoord, float hasVertexCoord, vec4 params, mat4 texMatrix,
-				   vec4 eyePos, vec3 eyeNormal)
-{
-	int mode = int(params.x + 0.5);
-	vec4 c;
-	if (mode == 2)
-		c = texMatrix * vec4(eyePos.xyz, 1.0);
-	else if (mode == 1)
-		c = texMatrix * vec4(eyeNormal, 1.0);
-	else if (mode == 3)
-	{
-		vec3 u = normalize(eyePos.xyz);
-		c = texMatrix * vec4(2.0 * dot(eyeNormal, u) * eyeNormal - u, 1.0);
-	}
-	else if (mode == 4)
-	{
-		vec3 u = normalize(eyePos.xyz);
-		float m = 2.0 * sqrt(max(u.x * u.x + u.y * u.y + (u.z + 1.0) * (u.z + 1.0), 1e-20));
-		c = texMatrix * vec4(u.x / m + 0.5, u.y / m + 0.5, 0.0, 1.0);
-	}
-	else if (hasVertexCoord > 0.5)
-		c = texMatrix * vec4(vertexCoord, 0.0, 1.0);
-	else
-		// No per-vertex coordinates for this stage: the GL backend keeps the
-		// legacy eye-linear behaviour applied through the texture matrix.
-		c = texMatrix * vec4(eyePos.xyz, 1.0);
-	if (params.y > 0.5)
-		return c.xy / (abs(c.w) > 1e-20 ? c.w : 1.0);
-	return c.xy;
-}
-
-void main()
-{
-	vec4 viewPos = uView * (uWorld * vec4(aPosition, 1.0));
-	gl_Position = uProj * viewPos;
-
-	// D3DCOLOR is stored BGRA; the attribute arrives as (B, G, R, A).
-	vColor = uHasColor ? vec4(aColor.b, aColor.g, aColor.r, aColor.a) : uPrimaryColor;
-	if (uLighting)
-		vColor = FixedFunctionLighting(viewPos.xyz, aNormal);
-
-	mat3 normalMat = mat3(uNormalMat0.xyz, uNormalMat1.xyz, uNormalMat2.xyz);
-	vec3 eyeNormal = normalize(normalMat * aNormal);
-	vTexCoord = StageTexCoord(aTexCoord, uStage0Params.w, uStage0Params, uTexMatrix, viewPos, eyeNormal);
-	vTexCoord1 = StageTexCoord(aTexCoord1, uStage1Params.w, uStage1Params, uTexMatrix1, viewPos, eyeNormal);
-
-	// GL fixed-function fog uses the eye-space depth as the fog coordinate;
-	// D3D9 RANGEFOGENABLE (vertex fog) switches to the eye-space distance.
-	vFogCoord = uFogRange ? length(viewPos.xyz) : -viewPos.z;
-	// Point lists and polygon-point fill rasterize with an explicit size; the
-	// vertex shader must write it (unwritten gl_PointSize is undefined).
-	gl_PointSize = 1.0;
-}
-)GLSL";
-
-			const char* kFragmentShader = R"GLSL(#version 300 es
-precision highp float;
-
-in vec4 vColor;
-in vec2 vTexCoord;
-in float vFogCoord;
-in vec2 vTexCoord1;
-
-uniform sampler2D uTexture;
-uniform bool uUseTexture;
-uniform int uColorOp;
-uniform int uColorArg0;
-uniform int uColorArg1;
-uniform int uColorArg2;
-uniform int uAlphaOp;
-uniform int uAlphaArg1;
-uniform int uAlphaArg2;
-uniform sampler2D uTexture1;
-uniform bool uUseTexture1;
-uniform vec4 uStage1ColorOp; // x colorOp, y colorArg1, z colorArg2, w alphaOp
-uniform vec4 uStage1AlphaOp; // x alphaArg1, y alphaArg2
-uniform int uStage1ColorArg0;
-uniform vec4 uTexFactor;
-uniform bool uAlphaTest;
-uniform int uAlphaFunc;
-uniform float uAlphaRef;
-uniform bool uFogEnable;
-uniform int uFogMode;
-uniform float uFogStart;
-uniform float uFogEnd;
-uniform float uFogDensity;
-uniform vec4 uFogColor;
-
-out vec4 fragColor;
-
-vec4 ArgSource(int arg, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
-{
-	int sel = arg & 0x0F;
-	if (sel == 2) return texel;            // D3DTA_TEXTURE
-	if (sel == 0) return primary;          // D3DTA_DIFFUSE
-	if (sel == 4) return primary;          // D3DTA_SPECULAR (GL: primary colour)
-	if (sel == 1) return current;          // D3DTA_CURRENT
-	if (sel == 5) return current;          // D3DTA_TEMP (GL: previous)
-	if (sel == 3) return tfactor;          // D3DTA_TFACTOR
-	if (sel == 6) return tfactor;          // D3DTA_CONSTANT (GL: constant colour)
-	return texel;
-}
-
-vec3 ColorOperand(int arg, vec4 s)
-{
-	if ((arg & 0x20) != 0) return vec3(s.a);        // D3DTA_ALPHAREPLICATE -> GL_SRC_ALPHA
-	if ((arg & 0x10) != 0) return vec3(1.0) - s.rgb; // D3DTA_COMPLEMENT -> ONE_MINUS_SRC_COLOR
-	return s.rgb;
-}
-
-float AlphaOperand(int arg, vec4 s)
-{
-	if ((arg & 0x10) != 0) return 1.0 - s.a;        // D3DTA_COMPLEMENT -> ONE_MINUS_SRC_ALPHA
-	return s.a;
-}
-
-vec3 CombineColor(int op, int arg0, int arg1, int arg2, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
-{
-	vec4 s0v = ArgSource(arg1, texel, current, primary, tfactor);
-	vec4 s1v = ArgSource(arg2, texel, current, primary, tfactor);
-	vec4 sAv = ArgSource(arg0, texel, current, primary, tfactor);
-	vec3 s0 = ColorOperand(arg1, s0v);
-	vec3 s1 = ColorOperand(arg2, s1v);
-	vec3 sA = ColorOperand(arg0, sAv);
-	float a1 = AlphaOperand(arg1, s0v);
-	// GL reference operand mapping: DISABLE/SELECTARG2 keep the arg1 modifier
-	// on the source placed in slot 0 (GLRenderBackend::SetStageColorCombine).
-	if (op == 1) return ColorOperand(arg1, current);     // D3DTOP_DISABLE
-	if (op == 2) return s0;                              // D3DTOP_SELECTARG1
-	if (op == 3) return ColorOperand(arg1, s1v);         // D3DTOP_SELECTARG2
-	if (op == 5) return s0 * s1 * 2.0;                   // D3DTOP_MODULATE2X
-	if (op == 6) return s0 * s1 * 4.0;                   // D3DTOP_MODULATE4X
-	if (op == 7) return s0 + s1;                         // D3DTOP_ADD
-	if (op == 8) return s0 + s1 - 0.5;                   // D3DTOP_ADDSIGNED
-	if (op == 9) return (s0 + s1 - 0.5) * 2.0;           // D3DTOP_ADDSIGNED2X
-	if (op == 10) return s0 - s1;                        // D3DTOP_SUBTRACT
-	if (op == 11) return s0 + s1 * (1.0 - s0);           // D3DTOP_ADDSMOOTH
-	if (op == 12) return s0 * primary.a + s1 * (1.0 - primary.a);       // BLENDDIFFUSEALPHA
-	if (op == 13) return s0 * texel.a + s1 * (1.0 - texel.a);           // BLENDTEXTUREALPHA
-	if (op == 14) return s0 * tfactor.a + s1 * (1.0 - tfactor.a);       // BLENDFACTORALPHA
-	if (op == 15) return s0 + s1 * (1.0 - texel.a);                     // BLENDTEXTUREALPHAPM
-	if (op == 16) return s0 * current.a + s1 * (1.0 - current.a);       // BLENDCURRENTALPHA
-	if (op == 17) return s0;                                            // D3DTOP_PREMODULATE
-	if (op == 18) return s0 + a1 * s1;                                  // MODULATEALPHA_ADDCOLOR
-	if (op == 19) return s0 * s1 + vec3(a1);                            // MODULATECOLOR_ADDALPHA
-	if (op == 20) return s0 + (1.0 - a1) * s1;                          // MODULATEINVALPHA_ADDCOLOR
-	if (op == 21) return (vec3(1.0) - s0) * s1 + vec3(a1);              // MODULATEINVCOLOR_ADDALPHA
-	if (op == 25) return sA + s0 * s1;                                  // D3DTOP_MULTIPLYADD
-	if (op == 26) return sA * s0 + (vec3(1.0) - sA) * s1;               // D3DTOP_LERP
-	return s0 * s1;                                        // D3DTOP_MODULATE / default
-}
-
-float CombineAlpha(int op, int arg1, int arg2, vec4 texel, vec4 current, vec4 primary, vec4 tfactor)
-{
-	// Mirrors GLRenderBackend::SetStageAlphaCombine op-for-op (GL is the
-	// reference: ADD and ADDSIGNED both emit GL_ADD, the rest MODULATE; slot 0
-	// keeps arg1's alpha modifier even for DISABLE/SELECTARG2).
-	vec4 s1v = ArgSource(arg1, texel, current, primary, tfactor);
-	vec4 s2v = ArgSource(arg2, texel, current, primary, tfactor);
-	if (op == 1) return AlphaOperand(arg1, current);
-	if (op == 2) return AlphaOperand(arg1, s1v);
-	if (op == 3) return AlphaOperand(arg1, s2v);
-	float s0 = AlphaOperand(arg1, s1v);
-	float s1 = AlphaOperand(arg2, s2v);
-	if (op == 7 || op == 8) return s0 + s1;                // GL_ADD
-	if (op == 10) return s0 - s1;                          // GL_SUBTRACT
-	return s0 * s1;                                        // GL_MODULATE / default
-}
-
-bool AlphaPass(float a)
-{
-	if (uAlphaFunc == 1) return false;           // NEVER
-	if (uAlphaFunc == 2) return a < uAlphaRef;   // LESS
-	if (uAlphaFunc == 3) return a == uAlphaRef;  // EQUAL
-	if (uAlphaFunc == 4) return a <= uAlphaRef;  // LESSEQUAL
-	if (uAlphaFunc == 5) return a > uAlphaRef;   // GREATER
-	if (uAlphaFunc == 6) return a != uAlphaRef;  // NOTEQUAL
-	if (uAlphaFunc == 7) return a >= uAlphaRef;  // GREATEREQUAL
-	return true;                                 // ALWAYS
-}
-
-void main()
-{
-	vec4 color = vColor;
-	if (uUseTexture)
-	{
-		vec4 texel = texture(uTexture, vTexCoord);
-		color.rgb = clamp(CombineColor(uColorOp, uColorArg0, uColorArg1, uColorArg2, texel, vColor, vColor,
-									   uTexFactor), 0.0, 1.0);
-		color.a = clamp(CombineAlpha(uAlphaOp, uAlphaArg1, uAlphaArg2, texel, vColor, vColor, uTexFactor), 0.0, 1.0);
-	}
-
-	// Stage 1, chained on the stage 0 result (GL_PREVIOUS).
-	if (uUseTexture1)
-	{
-		vec4 texel = texture(uTexture1, vTexCoord1);
-		vec4 previous = color;
-		color.rgb = clamp(CombineColor(int(uStage1ColorOp.x), uStage1ColorArg0, int(uStage1ColorOp.y),
-									   int(uStage1ColorOp.z), texel, previous, vColor, uTexFactor), 0.0, 1.0);
-		color.a = clamp(CombineAlpha(int(uStage1ColorOp.w), int(uStage1AlphaOp.x), int(uStage1AlphaOp.y),
-									 texel, previous, vColor, uTexFactor), 0.0, 1.0);
-	}
-
-	if (uAlphaTest && !AlphaPass(color.a))
-		discard;
-
-	if (uFogEnable)
-	{
-		float factor = 1.0;
-		if (uFogMode == 0)
-			factor = clamp((uFogEnd - vFogCoord) / max(uFogEnd - uFogStart, 1e-6), 0.0, 1.0);
-		else if (uFogMode == 1)
-			factor = clamp(exp(-uFogDensity * vFogCoord), 0.0, 1.0);
-		else
-			factor = clamp(exp(-(uFogDensity * vFogCoord) * (uFogDensity * vFogCoord)), 0.0, 1.0);
-		color.rgb = mix(uFogColor.rgb, color.rgb, factor);
-	}
-
-	fragColor = color;
-}
-)GLSL";
-
 			GLuint CompileShader(GLenum type, const char* source, const char* label)
 			{
 				GLuint shader = glCreateShader(type);
@@ -712,9 +390,25 @@ void main()
 			if (m_programTried) return false;
 			m_programTried = true;
 
-			GLuint vertexShader = CompileShader(GL_VERTEX_SHADER, kVertexShader, "vertex");
+			// Shader sources live in backends/gles/shaders and are resolved by
+			// Neoeter::LoadShaderSource (see docs/shaders.md).
+			std::string vertexSource;
+			std::string fragmentSource;
+			std::string shaderError;
+			if (!Neoeter::LoadShaderSource("gles/fixed_function.vert", &vertexSource, &shaderError))
+			{
+				std::fprintf(stderr, "[GLES] vertex shader: %s\n", shaderError.c_str());
+				return false;
+			}
+			if (!Neoeter::LoadShaderSource("gles/fixed_function.frag", &fragmentSource, &shaderError))
+			{
+				std::fprintf(stderr, "[GLES] fragment shader: %s\n", shaderError.c_str());
+				return false;
+			}
+
+			GLuint vertexShader = CompileShader(GL_VERTEX_SHADER, vertexSource.c_str(), "vertex");
 			if (!vertexShader) return false;
-			GLuint fragmentShader = CompileShader(GL_FRAGMENT_SHADER, kFragmentShader, "fragment");
+			GLuint fragmentShader = CompileShader(GL_FRAGMENT_SHADER, fragmentSource.c_str(), "fragment");
 			if (!fragmentShader)
 			{
 				glDeleteShader(vertexShader);
@@ -1196,84 +890,24 @@ void main()
 			// EnsureDepthOfFieldProgram): same linearised depth, circle of
 			// confusion and 12-tap disc blur, same full-screen quad (the quad
 			// is derived from gl_VertexID, so no vertex buffer is needed).
-			static const char* s_vertexSource = R"GLSL(#version 300 es
-precision highp float;
-out vec2 vUv;
-void main()
-{
-	bool right = (gl_VertexID == 1 || gl_VertexID == 3);
-	bool top = (gl_VertexID == 2 || gl_VertexID == 3);
-	gl_Position = vec4(right ? 1.0 : -1.0, top ? 1.0 : -1.0, 0.0, 1.0);
-	vUv = vec2(right ? 1.0 : 0.0, top ? 0.0 : 1.0);
-}
-)GLSL";
+			// DOF sources live in backends/gles/shaders (docs/shaders.md).
+			std::string vertexSource;
+			std::string fragmentSource;
+			std::string shaderError;
+			if (!Neoeter::LoadShaderSource("gles/dof.vert", &vertexSource, &shaderError))
+			{
+				std::fprintf(stderr, "[GLES] DOF vertex shader: %s\n", shaderError.c_str());
+				return false;
+			}
+			if (!Neoeter::LoadShaderSource("gles/dof.frag", &fragmentSource, &shaderError))
+			{
+				std::fprintf(stderr, "[GLES] DOF fragment shader: %s\n", shaderError.c_str());
+				return false;
+			}
 
-			static const char* s_fragmentSource = R"GLSL(#version 300 es
-precision highp float;
-in vec2 vUv;
-uniform sampler2D uScene;
-uniform sampler2D uDepth;
-uniform vec2 uTexel;
-uniform float uNear;
-uniform float uFar;
-uniform float uFocus;
-uniform float uRange;
-uniform float uBlur;
-out vec4 fragColor;
-
-float LinearDepth(float d)
-{
-	return (uNear * uFar) / (uFar - d * (uFar - uNear));
-}
-
-void main()
-{
-	float viewZ = LinearDepth(texture(uDepth, vUv).r);
-	float coc = clamp((abs(viewZ - uFocus) - uRange) / max(uRange, 1.0), 0.0, 1.0);
-	coc = coc * coc * (3.0 - 2.0 * coc);
-	vec3 color = texture(uScene, vUv).rgb;
-
-	if (coc > 0.001 && uBlur > 0.001)
-	{
-		vec2 offset = uTexel * (coc * uBlur);
-		vec3 accum = color;
-		float weight = 1.0;
-
-		accum += texture(uScene, vUv + vec2(0.5, 0.0) * offset).rgb;
-		weight += 1.0;
-		accum += texture(uScene, vUv + vec2(0.25, 0.433) * offset).rgb;
-		weight += 1.0;
-		accum += texture(uScene, vUv + vec2(-0.25, 0.433) * offset).rgb;
-		weight += 1.0;
-		accum += texture(uScene, vUv + vec2(-0.5, 0.0) * offset).rgb;
-		weight += 1.0;
-		accum += texture(uScene, vUv + vec2(-0.25, -0.433) * offset).rgb;
-		weight += 1.0;
-		accum += texture(uScene, vUv + vec2(0.25, -0.433) * offset).rgb;
-		weight += 1.0;
-		accum += texture(uScene, vUv + vec2(0.866, 0.5) * offset).rgb;
-		weight += 1.0;
-		accum += texture(uScene, vUv + vec2(0.0, 1.0) * offset).rgb;
-		weight += 1.0;
-		accum += texture(uScene, vUv + vec2(-0.866, 0.5) * offset).rgb;
-		weight += 1.0;
-		accum += texture(uScene, vUv + vec2(-0.866, -0.5) * offset).rgb;
-		weight += 1.0;
-		accum += texture(uScene, vUv + vec2(0.0, -1.0) * offset).rgb;
-		weight += 1.0;
-		accum += texture(uScene, vUv + vec2(0.866, -0.5) * offset).rgb;
-		weight += 1.0;
-
-		color = accum / weight;
-	}
-
-	fragColor = vec4(color, 1.0);
-}
-)GLSL";
-
-			GLuint vertexShader = CompileShader(GL_VERTEX_SHADER, s_vertexSource, "dof vertex");
+			GLuint vertexShader = CompileShader(GL_VERTEX_SHADER, vertexSource.c_str(), "dof vertex");
 			if (!vertexShader) return false;
-			GLuint fragmentShader = CompileShader(GL_FRAGMENT_SHADER, s_fragmentSource, "dof fragment");
+			GLuint fragmentShader = CompileShader(GL_FRAGMENT_SHADER, fragmentSource.c_str(), "dof fragment");
 			if (!fragmentShader)
 			{
 				glDeleteShader(vertexShader);

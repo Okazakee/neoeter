@@ -39,18 +39,23 @@ Consumers treat a `false` return as an honest failure of the shader program
 
 ## Install rule
 
-`cmake/NeoeterInstall.cmake` installs the GL shader files:
+`cmake/NeoeterInstall.cmake` installs the GL and GLES shader files:
 
 ```
 install(DIRECTORY .../src/platform/base/backends/gl/shaders/
     DESTINATION share/neoeter/shaders/gl
     FILES_MATCHING PATTERN "*.vert" PATTERN "*.frag")
+install(DIRECTORY .../src/platform/base/backends/gles/shaders/
+    DESTINATION share/neoeter/shaders/gles
+    FILES_MATCHING PATTERN "*.vert" PATTERN "*.frag")
 ```
 
 so an installed tree places `dof.vert`/`dof.frag` under
-`<prefix>/share/neoeter/shaders/gl/`, matching the executable-relative lookup
-when the executable lives in `<prefix>/bin` with a sibling `shaders` directory
-(or when `NEOETER_SHADER_DIR` points at `<prefix>/share/neoeter/shaders`).
+`<prefix>/share/neoeter/shaders/gl/` and the GLES shader files under
+`<prefix>/share/neoeter/shaders/gles/`, matching the executable-relative
+lookup when the executable lives in `<prefix>/bin` with a sibling `shaders`
+directory (or when `NEOETER_SHADER_DIR` points at
+`<prefix>/share/neoeter/shaders`).
 
 ## Migrated shaders
 
@@ -58,10 +63,15 @@ when the executable lives in `<prefix>/bin` with a sibling `shaders` directory
 |---|---|---|
 | GL | `gl/shaders/dof.vert` | `s_vertexSource` in `backends/gl/GLRenderBackend.cpp` |
 | GL | `gl/shaders/dof.frag` | `s_fragmentSource` in `backends/gl/GLRenderBackend.cpp` |
+| GL | `gl/shaders/combine.frag` | `kCombineFragmentShader` in `backends/gl/GLRenderBackend.cpp` |
+| GLES | `gles/shaders/fixed_function.vert` | `kVertexShader` in `backends/gles/GLESRenderBackend.cpp` |
+| GLES | `gles/shaders/fixed_function.frag` | `kFragmentShader` in `backends/gles/GLESRenderBackend.cpp` |
+| GLES | `gles/shaders/dof.vert` | `s_vertexSource` in `backends/gles/GLESRenderBackend.cpp` |
+| GLES | `gles/shaders/dof.frag` | `s_fragmentSource` in `backends/gles/GLESRenderBackend.cpp` |
 
-The files hold the exact GLSL bytes of the former raw string literals. The
-remaining inline sources (GL combine fragment, GLES fixed-function vertex and
-fragment, GLES DOF pair) are unchanged until a later increment.
+The files hold the exact GLSL bytes of the former raw string literals (sha256
+verified against the removed literals). No inline GLSL source remains in the
+GL or GLES backend C++; the Vulkan backend stays on build-time SPIR-V files.
 
 ## Tests
 

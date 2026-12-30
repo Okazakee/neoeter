@@ -59,6 +59,9 @@ endif()
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/base/backends/gl/shaders/"
     DESTINATION share/neoeter/shaders/gl
     FILES_MATCHING PATTERN "*.vert" PATTERN "*.frag")
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/base/backends/gles/shaders/"
+    DESTINATION share/neoeter/shaders/gles
+    FILES_MATCHING PATTERN "*.vert" PATTERN "*.frag")
 
 install(EXPORT NeoeterTargets
     FILE NeoeterTargets.cmake
