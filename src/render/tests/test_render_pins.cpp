@@ -730,7 +730,8 @@ int main()
 			createHr = D3DXCreateTexture(d3d, tooBig, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &huge);
 		std::printf("[info] %s oversize maxTextureSize=%u create=0x%08x\n", rendererTag,
 					caps.maxTextureSize, (unsigned)createHr);
-		if (SUCCEEDED(createHr) && huge)
+		TEST_ASSERT_MSG(SUCCEEDED(createHr) && huge != nullptr,
+						"oversize texture must be created so the upload failure path is exercised");
 		{
 			D3DLOCKED_RECT locked = {};
 			HRESULT unlockHr = S_OK;
@@ -741,7 +742,7 @@ int main()
 				unlockHr = huge->UnlockRect(0);
 			}
 			std::printf("[info] %s oversize upload unlock=0x%08x called=%d\n", rendererTag,
-					(unsigned)unlockHr, unlockCalled ? 1 : 0);
+						(unsigned)unlockHr, unlockCalled ? 1 : 0);
 			TEST_ASSERT_MSG(unlockCalled && unlockHr == E_FAIL,
 							"an upload wider than maxTextureSize must fail through UnlockRect");
 			huge->Release();

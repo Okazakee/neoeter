@@ -261,8 +261,9 @@ exact image and CTest commands are in `src/render/tests/README.md`.
 
 60 synthetic golden scenes, 160x120, GL/VK/GLES raw pixel hashes equal on 57
 scenes on the pinned software stack; the 3 coverage-edge exceptions are
-`line_list` (line rasterisation, 99.99% max_delta small, not raw-equal GL/VK)
-and `fill_wireframe` / `fill_point` (GLES polygon-mode `[EXC]`, see
+`line_list` (line rasterisation, 99.99%, max_delta 208, mae 0.011, not
+raw-equal GL/VK), `fill_wireframe` (99.90%, max_delta 216, mae 0.098 on
+GL/VK) and `fill_point` (GLES polygon-mode `[EXC]`, see
 `docs/gles-backend.md`):
 
 | Check | Result |
@@ -273,8 +274,12 @@ and `fill_wireframe` / `fill_point` (GLES polygon-mode `[EXC]`, see
 | `render_caps`, `render_capacity`, `render_pins` | pass |
 | E06 testroom 9 scenarios, E07 13 scenarios | 27/27 and 39/39 |
 
-The real-game 30 s run against GL (1024x768) leaves a mean max-channel delta of
-~0.26 with ~3.4k pixels above 8 (GL 0), and no resource-exhaustion log lines.
+The real-game 30 s run against GL (1024x768, back-to-back VM software runs,
+0 exhaustion lines) leaves a mean max-channel delta of 0.566 with 1765 pixels
+above 8 for GLES and 1.159 with 5368 pixels for VK. VM lighting drifts with
+wall-clock time (a 17 min old-vs-new GL control differed by 9.63 / 556421
+pixels), so older game figures (P1-7 VK 0.1744 / 3057, GLES 0.2026 / 2474;
+earlier ~0.26 / ~3.4k) are historical samples, not comparable baselines.
 
 ## Shared with the GLES backend
 
