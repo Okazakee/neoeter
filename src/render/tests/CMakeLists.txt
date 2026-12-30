@@ -164,6 +164,22 @@ if(UNIX)
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;OPENMT2_VK_DESC_POOL_SETS=32"
                 TIMEOUT 240 SKIP_RETURN_CODE 77
             )
+            # Headless churn without per-frame capture (P1-7 B02): 3 frames x
+            # 40 draws, 32-set budget, retired pools must be flushed at the
+            # next BeginFrame idle point; MAX_LIVE=1 turns accumulated retired
+            # pools into a pool-creation refusal.
+            add_test(NAME render_churn_headless COMMAND test_render_churn --headless)
+            set_tests_properties(render_churn_headless PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;OPENMT2_VK_DESC_POOL_SETS=32;OPENMT2_VK_DESC_POOL_MAX_LIVE=1;OPENMT2_VK_DESC_POOL_ACCOUNT=1"
+                TIMEOUT 180
+            )
+            add_test(NAME render_churn_headless_validation
+                COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_validation.sh $<TARGET_FILE:test_render_churn> --headless
+            )
+            set_tests_properties(render_churn_headless_validation PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;OPENMT2_VK_DESC_POOL_SETS=32;OPENMT2_VK_DESC_POOL_MAX_LIVE=1;OPENMT2_VK_DESC_POOL_ACCOUNT=1"
+                TIMEOUT 240 SKIP_RETURN_CODE 77
+            )
             # Swapchain presentation smoke test (hidden SDL window + VkSurfaceKHR).
             add_executable(test_vulkan_present test_vulkan_present.cpp)
             target_link_libraries(test_vulkan_present PRIVATE neoeter_render Vulkan::Vulkan SDL2::SDL2)
@@ -186,9 +202,11 @@ if(UNIX)
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 180
             )
-            set_tests_properties(render_caps render_capacity render_pins render_churn PROPERTIES
+            add_test(NAME render_churn_headless COMMAND test_render_churn --headless)
+            set_tests_properties(render_caps render_capacity render_pins render_churn render_churn_headless PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
             )
+            set_tests_properties(render_churn_headless PROPERTIES TIMEOUT 120)
             set_tests_properties(render_churn PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 120

@@ -724,6 +724,15 @@ namespace eterbase
 				// submitted and the queue is idle, then destroyed in
 				// FlushPendingDestroy.
 				std::vector<VkDescriptorPool> pendingPools;
+				// Descriptor pool accounting (B02): every created and destroyed
+				// pool is counted so a frame path that fails to flush retired
+				// pools is observable in the log. OPENMT2_VK_DESC_POOL_ACCOUNT=1
+				// prints the counters; OPENMT2_VK_DESC_POOL_MAX_LIVE=<n> is the
+				// fault hook: creating a pool while more than <n> retired pools
+				// are still live is refused, reproducing resource exhaustion on
+				// a driver (lavapipe) that does not enforce pool limits.
+				uint32_t descPoolsCreated = 0;
+				uint32_t descPoolsDestroyed = 0;
 				bool mipTargetWarned = false;
 				std::map<PipelineKey, VkPipeline> pipelines;
 				std::map<uint64_t, VkSampler> samplers;
@@ -999,6 +1008,29 @@ namespace eterbase
 					return 1024;
 				}
 
+				bool DescPoolAccountEnabled() const
+				{
+					const char* env = std::getenv("OPENMT2_VK_DESC_POOL_ACCOUNT");
+					return env && env[0] && env[0] != '0';
+				}
+
+				long DescPoolMaxLive() const
+				{
+					const char* env = std::getenv("OPENMT2_VK_DESC_POOL_MAX_LIVE");
+					if (!env || !env[0]) return 0;
+					const long value = std::strtol(env, nullptr, 10);
+					return value > 0 ? value : 0;
+				}
+
+				void LogDescPoolAccount(const char* event) const
+				{
+					if (!DescPoolAccountEnabled()) return;
+					const size_t live = pendingPools.size() + (descriptorPool ? 1u : 0u);
+					std::fprintf(stderr,
+								 "[VK] desc pool %s: created=%u destroyed=%u live=%zu\n",
+								 event, descPoolsCreated, descPoolsDestroyed, live);
+				}
+
 				VkDescriptorPool CreateDescriptorPool()
 				{
 					const uint32_t budget = DescriptorPoolSetBudget();
@@ -1015,8 +1047,10 @@ namespace eterbase
 					VkDescriptorPool pool = VK_NULL_HANDLE;
 					if (vkCreateDescriptorPool(device, &info, nullptr, &pool) != VK_SUCCESS)
 						return VK_NULL_HANDLE;
+					++descPoolsCreated;
 					descriptorPoolSetBudget = budget;
 					poolSetsUsed = 0;
+					LogDescPoolAccount("create");
 					return pool;
 				}
 
@@ -1033,10 +1067,26 @@ namespace eterbase
 				void RecycleDescriptorPool()
 				{
 					if (descriptorPool)
+					{
 						pendingPools.push_back(descriptorPool);
+						descriptorPool = VK_NULL_HANDLE;
+					}
 					textureSets.clear();
 					textureSets1.clear();
 					dofSets.clear();
+					// Fault injection: refuse a new pool while too many retired
+					// pools are still alive. A bounded one-frame retirement keeps
+					// pendingPools <= 1, so the hook only trips when retired pools
+					// pile up across frames (B02 witness).
+					const long maxLive = DescPoolMaxLive();
+					if (maxLive > 0 && (long)pendingPools.size() > maxLive)
+					{
+						std::fprintf(stderr,
+									 "[VK] descriptor pool creation refused: %zu retired pools live (OPENMT2_VK_DESC_POOL_MAX_LIVE=%ld)\n",
+									 pendingPools.size(), maxLive);
+						LogDescPoolAccount("refuse");
+						return;
+					}
 					descriptorPool = CreateDescriptorPool();
 				}
 
@@ -2923,9 +2973,15 @@ namespace eterbase
 					for (VkFramebuffer fb : pendingFramebuffers)
 						vkDestroyFramebuffer(device, fb, nullptr);
 					pendingFramebuffers.clear();
+					bool destroyedPool = false;
 					for (VkDescriptorPool pool : pendingPools)
+					{
 						vkDestroyDescriptorPool(device, pool, nullptr);
+						++descPoolsDestroyed;
+						destroyedPool = true;
+					}
 					pendingPools.clear();
+					if (destroyedPool) LogDescPoolAccount("flush");
 				}
 
 				void DestroySlot(ResourceSlot& slot)
@@ -2987,9 +3043,18 @@ namespace eterbase
 						if (renderFinished) { vkDestroySemaphore(device, renderFinished, nullptr); renderFinished = VK_NULL_HANDLE; }
 						DestroyOffscreen();
 						for (VkDescriptorPool pool : pendingPools)
+						{
 							vkDestroyDescriptorPool(device, pool, nullptr);
+							++descPoolsDestroyed;
+						}
 						pendingPools.clear();
-						if (descriptorPool) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
+						if (descriptorPool)
+						{
+							vkDestroyDescriptorPool(device, descriptorPool, nullptr);
+							descriptorPool = VK_NULL_HANDLE;
+							++descPoolsDestroyed;
+						}
+						LogDescPoolAccount("destroy");
 						if (pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
 						if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
 						if (setLayout1) vkDestroyDescriptorSetLayout(device, setLayout1, nullptr);
@@ -3539,6 +3604,12 @@ namespace eterbase
 								 (int)submitResult, (int)waitResult);
 					return false;
 				}
+				// The queue is idle after the drain: this is the frame idle
+				// point for the headless path too, so retired descriptor pools
+				// (and other pending resources) are destroyed here. Without
+				// this flush a headless session that never calls Readback
+				// accumulated one retired pool per frame (B02).
+				m_impl->FlushPendingDestroy();
 			}
 			// The uniform and vertex rings are per-frame scratch: rewind them
 			// before this frame records anything. Invariant: every path that

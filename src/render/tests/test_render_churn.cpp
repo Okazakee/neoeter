@@ -38,6 +38,7 @@ namespace
 	constexpr int kHeight = 48;
 	constexpr uint32_t kBackground = 0xFF101820u;
 	constexpr int kFrames = 2;
+	constexpr int kHeadlessFrames = 3;
 	constexpr int kDrawsPerFrame = 40;
 	constexpr uint32_t kTexColor = 0xFF20C040u;
 
@@ -102,9 +103,13 @@ namespace
 	}
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
+	bool headless = false;
+	for (int i = 1; i < argc; ++i)
+		if (std::strcmp(argv[i], "--headless") == 0)
+			headless = true;
 #if defined(OPENMT2_RENDERER_VK)
 	render::OffscreenVK target;
 	const char* rendererTag = "VK";
@@ -139,7 +144,8 @@ int main()
 
 	int draws = 0;
 	int generations = 0;
-	for (int frameIndex = 0; frameIndex < kFrames; ++frameIndex)
+	const int frames = headless ? kHeadlessFrames : kFrames;
+	for (int frameIndex = 0; frameIndex < frames; ++frameIndex)
 	{
 		STATEMANAGER.SetDefaultState();
 		STATEMANAGER.SetRenderState(D3DRS_ZENABLE, FALSE);
@@ -202,6 +208,19 @@ int main()
 		STATEMANAGER.SetTexture(0, nullptr);
 		texture->Release();
 		STATEMANAGER.EndScene();
+		if (headless)
+		{
+			// Headless frame without Readback/Capture: Present only closes
+			// the render pass; the next BeginFrame drains and flushes.
+			// OPENMT2_VK_DESC_POOL_MAX_LIVE=1 with a 32-set budget trips if
+			// retired pools are not flushed there (B02).
+			if (!Platform_GetRenderBackend().Present())
+			{
+				std::printf("[FAIL] %s headless Present failed frame %d\n", rendererTag, frameIndex);
+				return 1;
+			}
+			continue;
+		}
 		Frame frame;
 		if (!CaptureFrame(&target, frame, error))
 		{
@@ -217,10 +236,12 @@ int main()
 		}
 	}
 
-	std::printf("[info] %s churn: %d draws, %d texture generations over %d frames\n", rendererTag, draws,
-				generations, kFrames);
+	std::printf("[info] %s churn%s: %d draws, %d texture generations over %d frames\n", rendererTag,
+				headless ? " headless" : "", draws, generations, frames);
 	device.Destroy();
 	target.Destroy();
+	if (headless)
+		Platform_ResetRenderBackend();
 	TEST_PASS("material/texture churn beyond the descriptor pool budget keeps drawing");
 	return 0;
 }
