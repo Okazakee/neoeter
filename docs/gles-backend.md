@@ -79,7 +79,11 @@ the GL default and depth comparisons differ.
   (`CreateDepthStencil`, `GL_DEPTH_COMPONENT16`) or a sampleable depth texture
   (`CreateDepthTexture`, `GL_DEPTH_COMPONENT24`); a colour rebind detaches the
   depth attachment like GL, and binding the default target restores framebuffer
-  0.
+  0. A storage-less seam texture is the documented no-op target (Clear/Draw
+  succeed untouched); a failed upload/allocation, an incomplete FBO or a
+  colour/depth size mismatch leaves the target invalid: Clear/Draw return false
+  (façade E_FAIL) and leave other targets untouched (B04). Same contract in GL
+  and `RenderBackend.h`.
 - **Clear**: `glClear` over the whole bound target; depth write is forced on for
   the clear. D3D9 clear rects are ignored and `D3DCLEAR_STENCIL` is a no-op (no
   stencil storage on ES: depth16 renderbuffer / depth24 texture only).

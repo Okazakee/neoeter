@@ -115,8 +115,12 @@ the frame and that re-drawing the baseline returns the baseline hash.
   (colour and depth enter as attachments, colour ends in
   `SHADER_READ_ONLY_OPTIMAL`), colour rebind detaches depth, and the default
   target is the backend-owned offscreen image (`R8G8B8A8_UNORM` + `D32_SFLOAT`)
-  or the swapchain while presenting. Incomplete or storage-less handles fail
-  honestly (no draw/clear); destroyed handles restore the default target.
+  or the swapchain while presenting. A storage-less seam texture (never
+  uploaded) is a documented no-op target: Clear/Draw succeed untouched. A
+  recognised texture whose upload/allocation failed, a mip-chained colour
+  target, a colour/depth size mismatch or a failed lazy bind leaves the target
+  invalid: Clear/Draw return false (façade E_FAIL) and no other target is
+  modified. Destroyed handles restore the default target.
 - **Clear**: begins the render pass if it is not active, then
   `vkCmdClearAttachments` over the whole target. `D3DCLEAR_TARGET` and
   `D3DCLEAR_ZBUFFER` (only when a depth attachment exists) are honoured;
@@ -163,18 +167,30 @@ the validation layer.
   Lavapipe does not enforce descriptor pool limits (2,200 over-budget sets
   succeed), so the budget accounting is what bounds this backend on the test
   driver. `render_churn` and `render_churn_validation` drive 80 draws against a
-  32-set budget (`OPENMT2_VK_DESC_POOL_SETS`).
+  32-set budget (`OPENMT2_VK_DESC_POOL_SETS`); `render_churn --headless`
+  (CTest `render_churn_headless`) presents without Readback and exercises the
+  same bound through the BeginFrame idle flush (`OPENMT2_VK_DESC_POOL_MAX_LIVE=1`
+  faults an unflushed retired pool).
 - **Validation messenger**: the instance enables `VK_EXT_debug_utils` when
   offered and installs a debug utils messenger, so the validation layer
   reports through it; `run_validation.sh` fails on any `VUID-`/`SYNC-`/
   `Validation Error`/`Validation Warning` line and skips (77) when no messenger
-  was installed. `vulkan_present_validation` and
+  was installed. It also requires the loader's `Insert instance layer
+  "VK_LAYER_KHRONOS_validation"` line (`VK_LOADER_DEBUG=layer`), proving the
+  layer actually loaded. `vulkan_present_validation` and
   `vulkan_present_resize_validation` cover the same-layout reopen and the
   resize/reacquire path.
-- **Frame errors**: the drain at the start of `BeginFrame`, the frame submit
-  and the final `Present` wait all propagate their `VkResult`; the swapchain
-  image is acquired before recording starts, so an out-of-date reacquire
-  recreates the swapchain instead of being refused by the recording guard.
+- **Frame errors (B05)**: the drain at the start of `BeginFrame`, the frame
+  submit and the final `Present` wait propagate their `VkResult`. A failed
+  drain, acquire (non-OUT_OF_DATE), record, recreate or present latches
+  `frameFailed`: every later BeginFrame/Clear/Draw/Readback/Present returns
+  false until teardown, and pending resources are destroyed only after a
+  successful queue wait. An out-of-date acquire recreates the swapchain and
+  retries; a post-acquire recording failure consumes `imageAvailable` with an
+  empty submit, waits, marks the swapchain dirty and recovers; `RecreateSwapchain`
+  checks `vkDeviceWaitIdle`. The in-process fault hooks `OPENMT2_VK_FAULT`
+  (`drain_wait`, `present_wait`, `acquire_out_of_date`, `acquire_fail`,
+  `record_fail`, `recreate_fail`) pin each path via `vulkan_fault_*` CTests.
 - **Texture-target readback**: texture images carry
   `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`, so `Readback` while a texture render
   target is bound copies from a valid usage; a failed upload bumps the view
@@ -197,10 +213,15 @@ the validation layer.
 - **`D3DFVF_PSIZE`**: the 4 bytes are skipped in the vertex layout on every
   backend; the seam has no point-size state (`gl_PointSize = 1.0`).
 - **Clear rects**: ignored (full-target clear), as in GL/GLES.
-- **Mip-chained textures as colour targets**: rejected as an incomplete target
+- **Mip-chained textures as colour targets**: rejected as an invalid target
   (the sampled view covers every level; an attachment view must have
   `levelCount` 1) and the draw/clear fails honestly. GL/GLES accept the same
   binding; no client target uses a mip chain.
+- **Projective texture boundary (N04)**: VK divides the projective texture
+  coordinate per vertex and interpolates the result; GL/GLES divide per
+  fragment. Sample points away from the boundary match exactly (`render_pins`
+  projective pins); pixels exactly on the u/q = 0.5 seam can differ by one
+  texel. Documented exception, not a parity bug.
 - **`D3DCLEAR_STENCIL`**: no-op; no depth format carries a stencil aspect
   (D32_SFLOAT; depth16 on GL/GLES) and there is no stencil test state in the
   seam (`twoSidedStencil` false).
@@ -238,8 +259,10 @@ exact image and CTest commands are in `src/render/tests/README.md`.
 
 ## Results
 
-60 synthetic golden scenes, 160x120, GL/VK/GLES identical raw pixel hashes on
-the pinned software stack (the two GLES fill-mode scenes excepted, see
+60 synthetic golden scenes, 160x120, GL/VK/GLES raw pixel hashes equal on 57
+scenes on the pinned software stack; the 3 coverage-edge exceptions are
+`line_list` (line rasterisation, 99.99% max_delta small, not raw-equal GL/VK)
+and `fill_wireframe` / `fill_point` (GLES polygon-mode `[EXC]`, see
 `docs/gles-backend.md`):
 
 | Check | Result |

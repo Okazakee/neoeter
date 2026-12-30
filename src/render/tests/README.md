@@ -119,3 +119,15 @@ passes only when the log is clean.
 - The golden baseline is the Mesa 22.3.6 llvmpipe frame. Hardware drivers
   (radeonsi, RADV) differ at exact texel boundaries on the nearest-sampled
   scenes; see `docs/gles-backend.md` and `docs/vulkan-backend.md`.
+
+
+## P1-7 tests and hooks
+
+| Test | Coverage |
+|---|---|
+| `render_targets` (GL/GLES/VK) | B04 target-state split: storage-less no-op succeeds untouched; failed allocation, mip-chain (VK) and colour/depth mismatch targets fail Clear/Draw and leave the other target untouched; D3D failed lazy bind returns E_FAIL and keeps the default target |
+| `render_churn_headless` (VK) | B02: 3 frames of Present-only churn with `OPENMT2_VK_DESC_POOL_SETS=32` and `OPENMT2_VK_DESC_POOL_MAX_LIVE=1` (retired pools must be flushed on the BeginFrame idle point) |
+| `vulkan_fault_*` (VK, 6 tests) | B05: `--fault` injects drain wait, present wait, OUT_OF_DATE acquire (recreate+retry), acquire failure, post-acquire record failure (semaphore recovery), recreate failure; every hard failure latches and blocks further frames |
+| `render_pins` section 8a-8d | B03: independent perspective fog (native Mesa too), fog+projective, projective Q, forced link failure |
+| `vulkan_present --resize` | N03: requires the window to report the requested new extent (240x180) and pixels at that size |
+| `run_validation.sh` | N03: requires `Insert instance layer "VK_LAYER_KHRONOS_validation"` in addition to the debug utils messenger |
