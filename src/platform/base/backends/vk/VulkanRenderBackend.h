@@ -14,6 +14,9 @@
 
 #include <Neoeter/Platform/RenderBackend.h>
 
+#include <cstddef>
+#include <cstdint>
+
 namespace eterbase
 {
 	namespace vk
@@ -68,6 +71,15 @@ namespace eterbase
 				// Test diagnostics (B05): pending-destroy flush accounting.
 				uint64_t PendingDestroyFlushedCount() const;
 				size_t PendingDestroyPendingCount() const;
+				// One-time submission lifetime counters (B05).
+				uint64_t OneTimeBuffersLeakedCount() const;
+				uint64_t OneTimeBuffersFreedCount() const;
+				// Teardown classification counters (B05), static so they remain
+				// observable after Platform_ResetRenderBackend().
+				static uint64_t TeardownNormalCount();
+				static uint64_t TeardownDeviceLossCount();
+				static uint64_t TeardownUnprovenCount();
+				static size_t TeardownPendingItemsRemaining();
 
 			private:
 				bool DrawOnce(const DrawCall& call, const RenderState& state, bool writeAlpha);

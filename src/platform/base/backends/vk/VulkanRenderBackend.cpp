@@ -40,6 +40,14 @@
 					return v && name && std::strcmp(v, name) == 0;
 				}
 
+				// Teardown classification counters (B05 witnesses). Static so a
+				// test can inspect them after Platform_ResetRenderBackend() has
+				// deleted the backend instance.
+				uint64_t g_teardownNormal = 0;
+				uint64_t g_teardownDeviceLost = 0;
+				uint64_t g_teardownUnproven = 0;
+				size_t g_teardownPendingRemaining = 0;
+
 // Per-frame ring capacity: a measured in-game frame peaks at 2020
 			// uniform slots and 15.5 MiB of vertex/index data once the map has
 			// streamed its chunks in (the 16 MiB ring dropped the whole world
@@ -613,6 +621,12 @@
 				bool frameFailed = false;
 				bool deviceReady = false;
 				bool deviceFailed = false;
+				// Set when a wait result did not prove queue completion and is
+				// not DEVICE_LOST (B05): potentially in-flight objects must not
+				// be released or reused afterwards.
+				bool completionUnproven = false;
+				uint64_t oneTimeBuffersFreed = 0;
+				uint64_t oneTimeBuffersLeaked = 0;
 
 				RenderCaps caps{};
 				bool capsLoaded = false;
@@ -999,9 +1013,35 @@
 					VkResult waitResult = VK_SUCCESS;
 					if (result == VK_SUCCESS)
 						waitResult = vkQueueWaitIdle(queue);
+					if (result == VK_SUCCESS && waitResult == VK_SUCCESS && VkFault("onetime_wait"))
+					{
+						std::fprintf(stderr, "[VK] one-time submission wait failed (fault injected)\n");
+						waitResult = VK_ERROR_OUT_OF_HOST_MEMORY;
+					}
+					// VK_ERROR_DEVICE_LOST is completion-equivalent: no work
+					// remains in flight. Any other wait failure does NOT prove
+					// completion (B05).
+					const bool completionProven = result != VK_SUCCESS ||
+						waitResult == VK_SUCCESS || waitResult == VK_ERROR_DEVICE_LOST;
+					if (!completionProven)
+					{
+						// The submitted command buffer may still be in flight:
+						// releasing or reusing it would touch an in-flight
+						// object. Terminal policy: leave it live and latch the
+						// frame so nothing else is submitted.
+						completionUnproven = true;
+						frameFailed = true;
+						++oneTimeBuffersLeaked;
+						std::fprintf(stderr, "[VK] one-time submission failed (submit=%d wait=%d): "
+									 "command buffer left in flight\n",
+									 (int)result, (int)waitResult);
+						return false;
+					}
 					vkFreeCommandBuffers(device, commandPool, 1, &oneTime);
+					++oneTimeBuffersFreed;
 					if (result != VK_SUCCESS || waitResult != VK_SUCCESS)
 					{
+						frameFailed = true;
 						std::fprintf(stderr, "[VK] one-time submission failed (submit=%d wait=%d)\n",
 									 (int)result, (int)waitResult);
 						return false;
@@ -3155,15 +3195,46 @@
 					// released even when device creation failed half-way.
 					if (device)
 					{
-						const VkResult idleResult = vkDeviceWaitIdle(device);
-						if (idleResult != VK_SUCCESS)
+						VkResult idleResult = vkDeviceWaitIdle(device);
+						if (idleResult == VK_SUCCESS && VkFault("destroy_idle_fail"))
 						{
-							// Teardown cannot roll back; make the failed idle
-							// explicit instead of silently destroying objects that
-							// may still be in flight (B05 fail-closed sweep).
-							std::fprintf(stderr, "[VK] DestroyAll: vkDeviceWaitIdle failed: %d\n",
+							std::fprintf(stderr, "[VK] DestroyAll: idle wait failed (fault injected)\n");
+							idleResult = VK_ERROR_OUT_OF_HOST_MEMORY;
+						}
+						else if (idleResult == VK_SUCCESS && VkFault("destroy_idle_lost"))
+						{
+							std::fprintf(stderr, "[VK] DestroyAll: device lost (fault injected)\n");
+							idleResult = VK_ERROR_DEVICE_LOST;
+						}
+						if (idleResult != VK_SUCCESS && idleResult != VK_ERROR_DEVICE_LOST)
+						{
+							// The idle wait did not prove completion and the
+							// failure is not DEVICE_LOST: destroying or freeing
+							// objects that may still be in flight is unsafe
+							// (B05). Terminal policy: retire nothing and latch
+							// the failure; the process reclaims the objects.
+							std::fprintf(stderr, "[VK] DestroyAll: vkDeviceWaitIdle failed: %d; "
+										 "completion unproven, retiring nothing\n",
 										 (int)idleResult);
 							frameFailed = true;
+							completionUnproven = true;
+							++g_teardownUnproven;
+							g_teardownPendingRemaining = pendingDestroy.size() + pendingBuffers.size() +
+														 pendingFramebuffers.size() + pendingPools.size();
+							return;
+						}
+						if (idleResult == VK_ERROR_DEVICE_LOST)
+						{
+							// Device loss is completion-equivalent (B05): no work
+							// remains in flight, so the normal teardown proceeds.
+							std::fprintf(stderr, "[VK] DestroyAll: vkDeviceWaitIdle device lost; "
+										 "completion equivalent, retiring resources\n");
+							frameFailed = true;
+							++g_teardownDeviceLost;
+						}
+						else
+						{
+							++g_teardownNormal;
 						}
 						for (auto& slot : resources)
 						{
@@ -3232,6 +3303,8 @@
 					if (instance) vkDestroyInstance(instance, nullptr);
 					instance = VK_NULL_HANDLE;
 					deviceReady = false;
+					g_teardownPendingRemaining = pendingDestroy.size() + pendingBuffers.size() +
+												 pendingFramebuffers.size() + pendingPools.size();
 				}
 		};
 
@@ -3260,6 +3333,36 @@
 			if (!m_impl) return 0;
 			return m_impl->pendingDestroy.size() + m_impl->pendingBuffers.size() +
 				   m_impl->pendingFramebuffers.size() + m_impl->pendingPools.size();
+		}
+
+		uint64_t VulkanRenderBackend::OneTimeBuffersLeakedCount() const
+		{
+			return m_impl ? m_impl->oneTimeBuffersLeaked : 0;
+		}
+
+		uint64_t VulkanRenderBackend::OneTimeBuffersFreedCount() const
+		{
+			return m_impl ? m_impl->oneTimeBuffersFreed : 0;
+		}
+
+		uint64_t VulkanRenderBackend::TeardownNormalCount()
+		{
+			return g_teardownNormal;
+		}
+
+		uint64_t VulkanRenderBackend::TeardownDeviceLossCount()
+		{
+			return g_teardownDeviceLost;
+		}
+
+		uint64_t VulkanRenderBackend::TeardownUnprovenCount()
+		{
+			return g_teardownUnproven;
+		}
+
+		size_t VulkanRenderBackend::TeardownPendingItemsRemaining()
+		{
+			return g_teardownPendingRemaining;
 		}
 
 		RenderCaps VulkanRenderBackend::Caps() const
@@ -3455,13 +3558,19 @@
 												   stored.rgba.data(), stored.rgba.size()))
 						{
 							// Honest failure: do not leave an uninitialised image behind.
-							m_impl->DropFramebuffersForView(tex.view);
-							VkImageView view = tex.view;
-							VkImage image = tex.image;
-							VkDeviceMemory memory = tex.memory;
-							if (view) vkDestroyImageView(m_impl->device, view, nullptr);
-							if (image) vkDestroyImage(m_impl->device, image, nullptr);
-							if (memory) vkFreeMemory(m_impl->device, memory, nullptr);
+							// With unproven completion the image may still be the
+							// destination of the in-flight upload (B05): leak it
+							// instead of releasing an in-flight object.
+							if (!m_impl->completionUnproven)
+							{
+								m_impl->DropFramebuffersForView(tex.view);
+								VkImageView view = tex.view;
+								VkImage image = tex.image;
+								VkDeviceMemory memory = tex.memory;
+								if (view) vkDestroyImageView(m_impl->device, view, nullptr);
+								if (image) vkDestroyImage(m_impl->device, image, nullptr);
+								if (memory) vkFreeMemory(m_impl->device, memory, nullptr);
+							}
 							tex.image = VK_NULL_HANDLE;
 							tex.memory = VK_NULL_HANDLE;
 							tex.view = VK_NULL_HANDLE;
@@ -3521,9 +3630,14 @@
 				}
 				if (!m_impl->UploadLevelsToImage(image, VK_IMAGE_LAYOUT_UNDEFINED, tex.levels, mipLevels))
 				{
-					vkDestroyImageView(m_impl->device, view, nullptr);
-					vkDestroyImage(m_impl->device, image, nullptr);
-					vkFreeMemory(m_impl->device, memory, nullptr);
+					// Unproven completion: the new image may still be the
+					// destination of the in-flight upload (B05); leak it.
+					if (!m_impl->completionUnproven)
+					{
+						vkDestroyImageView(m_impl->device, view, nullptr);
+						vkDestroyImage(m_impl->device, image, nullptr);
+						vkFreeMemory(m_impl->device, memory, nullptr);
+					}
 					m_impl->MarkTextureFailed(texture, tex);
 					std::fprintf(stderr, "[VK] failed to upload the texture mip chain\n");
 					return false;

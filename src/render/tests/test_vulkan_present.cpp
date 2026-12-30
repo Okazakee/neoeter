@@ -163,7 +163,7 @@ int main(int argc, char** argv)
 		else if (std::strcmp(argv[i], "--validation-probe") == 0)
 			options.validationProbe = true;
 	}
-	if (options.fault)
+	if (options.fault && std::strcmp(options.fault, "onetime_wait") != 0)
 		setenv("OPENMT2_VK_FAULT", options.fault, 1);
 
 	if (SDL_Init(SDL_INIT_VIDEO) != 0)
@@ -435,6 +435,78 @@ int main(int argc, char** argv)
 			}
 			std::printf("[PASS] B05 swapchain recreate failure latched (further frames blocked)\n");
 		}
+		else if (!std::strcmp(fault, "onetime_wait"))
+		{
+			// Present after Readback submits a one-time layout transition: a
+			// failed wait must latch and leave the command buffer in flight
+			// instead of freeing it (B05).
+			if (!drawFrame(width, height))
+			{
+				std::printf("[FAIL] onetime_wait: frame draw failed\n");
+				return 1;
+			}
+			std::vector<uint32_t> pixels(static_cast<size_t>(width) * height);
+			if (!backend.Readback(0, 0, static_cast<uint32_t>(width), static_cast<uint32_t>(height),
+								  pixels.data()))
+			{
+				std::printf("[FAIL] onetime_wait: readback failed\n");
+				return 1;
+			}
+			auto& vkBackend = static_cast<eterbase::vk::VulkanRenderBackend&>(backend);
+			const uint64_t leakedBefore = vkBackend.OneTimeBuffersLeakedCount();
+			const uint64_t freedBefore = vkBackend.OneTimeBuffersFreedCount();
+			setenv("OPENMT2_VK_FAULT", "onetime_wait", 1);
+			if (backend.Present())
+			{
+				std::printf("[FAIL] onetime_wait: Present did not fail\n");
+				return 1;
+			}
+			if (vkBackend.OneTimeBuffersLeakedCount() != leakedBefore + 1 ||
+				vkBackend.OneTimeBuffersFreedCount() != freedBefore)
+			{
+				std::printf("[FAIL] onetime_wait: one-time command buffer was freed "
+							"(leaked %llu -> %llu, freed %llu -> %llu)\n",
+							(unsigned long long)leakedBefore,
+							(unsigned long long)vkBackend.OneTimeBuffersLeakedCount(),
+							(unsigned long long)freedBefore,
+							(unsigned long long)vkBackend.OneTimeBuffersFreedCount());
+				return 1;
+			}
+			if (!blockAll())
+			{
+				std::printf("[FAIL] onetime_wait: failure not latched\n");
+				return 1;
+			}
+			std::printf("[PASS] B05 one-time wait failure latched and kept the command buffer in flight\n");
+		}
+		else if (!std::strcmp(fault, "destroy_idle_fail") ||
+				 !std::strcmp(fault, "destroy_idle_lost"))
+		{
+			// Teardown with queued pending-destroy work: the idle wait result
+			// decides whether resources may be retired (B05).
+			RenderHandle pendingTex = backend.CreateTexture();
+			std::vector<uint8_t> px(4 * 4 * 4, 0x40);
+			if (!backend.UploadTextureLevel(pendingTex, 0, D3DFMT_A8R8G8B8, 4, 4, px.data(), px.size()) ||
+				!backend.FinalizeTexture(pendingTex, 0))
+			{
+				std::printf("[FAIL] %s: could not prepare a pending-forward resource\n", fault);
+				return 1;
+			}
+			if (!drawFrame(width, height))
+			{
+				std::printf("[FAIL] %s: frame draw failed\n", fault);
+				return 1;
+			}
+			backend.Destroy(pendingTex);
+			const auto& vkBackend = static_cast<eterbase::vk::VulkanRenderBackend&>(backend);
+			const size_t pendingAtTeardown = vkBackend.PendingDestroyPendingCount();
+			if (pendingAtTeardown == 0)
+			{
+				std::printf("[FAIL] %s: no pending-destroy work at teardown\n", fault);
+				return 1;
+			}
+			std::printf("[info] %s: %zu pending-destroy items at teardown\n", fault, pendingAtTeardown);
+		}
 		else
 		{
 			std::printf("[FAIL] unknown fault %s\n", fault);
@@ -444,6 +516,52 @@ int main(int argc, char** argv)
 		SDL_DestroyWindow(window);
 		Platform_ResetRenderBackend();
 		SDL_Quit();
+		if (!std::strcmp(options.fault, "destroy_idle_fail"))
+		{
+			if (eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount() != 1 ||
+				eterbase::vk::VulkanRenderBackend::TeardownNormalCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining() == 0)
+			{
+				std::printf("[FAIL] destroy_idle_fail: unproven teardown retired resources "
+							"(unproven=%llu normal=%llu lost=%llu pending=%zu)\n",
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount(),
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownNormalCount(),
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount(),
+							eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining());
+				return 1;
+			}
+			std::printf("[PASS] B05 unproven idle wait retired nothing (%zu pending kept)\n",
+						eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining());
+		}
+		else if (!std::strcmp(options.fault, "destroy_idle_lost"))
+		{
+			if (eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount() != 1 ||
+				eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownNormalCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining() != 0)
+			{
+				std::printf("[FAIL] destroy_idle_lost: device-lost teardown counters wrong "
+							"(lost=%llu unproven=%llu normal=%llu pending=%zu)\n",
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount(),
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount(),
+							(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownNormalCount(),
+							eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining());
+				return 1;
+			}
+			std::printf("[PASS] B05 device-lost teardown completed and retired resources\n");
+		}
+		else if (!std::strcmp(options.fault, "onetime_wait"))
+		{
+			if (eterbase::vk::VulkanRenderBackend::TeardownNormalCount() != 1 ||
+				eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount() != 0 ||
+				eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining() != 0)
+			{
+				std::printf("[FAIL] onetime_wait: teardown after queue idle was not normal\n");
+				return 1;
+			}
+		}
 		return 0;
 	}
 	// Every Present() result is checked: a failed submit/present/wait must fail
@@ -670,5 +788,17 @@ int main(int argc, char** argv)
 	SDL_DestroyWindow(window);
 	Platform_ResetRenderBackend();
 	SDL_Quit();
+	if (eterbase::vk::VulkanRenderBackend::TeardownNormalCount() != 1 ||
+		eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount() != 0 ||
+		eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount() != 0 ||
+		eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining() != 0)
+	{
+		std::printf("[FAIL] normal teardown counters: normal=%llu unproven=%llu lost=%llu pending=%zu\n",
+					(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownNormalCount(),
+					(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownUnprovenCount(),
+					(unsigned long long)eterbase::vk::VulkanRenderBackend::TeardownDeviceLossCount(),
+					eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining());
+		return 1;
+	}
 	return 0;
 }
