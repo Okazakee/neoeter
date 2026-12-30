@@ -332,8 +332,23 @@ int main()
 												  data.data(), data.size());
 		}
 		TEST_ASSERT_MSG(refused, "later oversize upload must be refused");
+		// B04b: an accepted retry upload on the still-bound colour target
+		// must not clear the latched colour failure; only an explicit
+		// successful colour rebind does. Same uniform 0xFF404040 bytes as
+		// the current target content, so the pixel control stays valid.
+		std::vector<uint8_t> retry((size_t)32 * 32 * 4);
+		for (size_t i = 0; i < retry.size(); i += 4)
+		{
+			retry[i + 0] = 0x40;
+			retry[i + 1] = 0x40;
+			retry[i + 2] = 0x40;
+			retry[i + 3] = 0xFF;
+		}
+		TEST_ASSERT_MSG(backend.UploadTextureLevel(live, 0, D3DFMT_A8R8G8B8, 32, 32,
+												   retry.data(), retry.size()),
+						"valid retry upload on the bound colour target must succeed");
 		TEST_ASSERT_MSG(!backend.Clear(D3DCLEAR_TARGET, 0xFFFF00FFu, 1.0f, 0),
-						"Clear after a refused upload on the bound colour target must fail");
+						"Clear after a refused upload and accepted retry must still fail");
 		const std::vector<Vertex> q = Quad(0.0f, 0.0f, 32.0f, 32.0f, -0.5f, 0xFF00FF00u);
 		d3d->SetFVF(kFvf);
 		TEST_ASSERT_MSG(FAILED(d3d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, q.data(),
@@ -344,6 +359,17 @@ int main()
 		TEST_ASSERT_MSG(HashPixels(liveAfter) == liveHash,
 						"refused upload on the bound colour target must not change its pixels");
 		std::printf("[info] %s refused_late_upload kept target hash=0x%08x\n", rendererTag, liveHash);
+		// Explicit successful colour rebind on the same texture clears the
+		// latched failure and restores rendering (B04b recovery).
+		backend.BindRenderTarget(live);
+		TEST_ASSERT_MSG(backend.Clear(D3DCLEAR_TARGET, kTargetA, 1.0f, 0),
+						"explicit successful colour rebind must restore the target");
+		{
+			std::vector<uint32_t> rebound;
+			TEST_ASSERT(ReadTarget(backend, 32, 32, rebound));
+			TEST_ASSERT_MSG(rebound[0] == kTargetA,
+							"rebound colour target must receive the clear");
+		}
 		backend.Destroy(live);
 		d3d->SetRenderTarget(0, surfA);
 		TEST_ASSERT(ProbeTarget(backend));

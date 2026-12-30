@@ -83,6 +83,10 @@ namespace eterbase
 				void EnsureDefaultFramebuffer();
 				void RefreshTargetValidity();
 				bool EffectiveTargetFailed();
+				// Records an upload/finalize result; a failure on the bound
+				// colour texture latches the colour-invalid state at record
+				// time, not only when a consumer polls uploadFailed (B04b).
+				void NoteUploadResult(RenderHandle texture, ResourceSlot& slot, bool ok);
 				void EnsureCaps() const;
 				bool EnsureDepthOfFieldProgram();
 				bool EnsureCombineProgram();

@@ -1204,7 +1204,7 @@ void main()
 				glGenTextures(1, &name);
 				if (!name)
 				{
-					slot->uploadFailed = true;
+					NoteUploadResult(texture, *slot, false);
 					return false;
 				}
 				slot->glName = name;
@@ -1318,7 +1318,7 @@ void main()
 			// A rejected upload (size/format/out of memory) must not report
 			// success: the facade keeps the texture dirty for a retry (B04).
 			const bool uploaded = !CheckGLError("UploadTextureLevel");
-			slot->uploadFailed = !uploaded;
+			NoteUploadResult(texture, *slot, uploaded);
 			return uploaded;
 		}
 
@@ -1327,7 +1327,7 @@ void main()
 			ResourceSlot* slot = Lookup(texture, ResourceKind::Texture);
 			if (!slot || !slot->glName)
 			{
-				if (slot) slot->uploadFailed = true;
+				if (slot) NoteUploadResult(texture, *slot, false);
 				return false;
 			}
 			DrainGLErrors("FinalizeTexture");
@@ -1346,7 +1346,7 @@ void main()
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 			const bool finalized = !CheckGLError("FinalizeTexture");
-			slot->uploadFailed = !finalized;
+			NoteUploadResult(texture, *slot, finalized);
 			return finalized;
 		}
 
@@ -1457,6 +1457,13 @@ void main()
 				return true;
 			}
 			return false;
+		}
+
+		void GLRenderBackend::NoteUploadResult(RenderHandle texture, ResourceSlot& slot, bool ok)
+		{
+			slot.uploadFailed = !ok;
+			if (!ok && m_boundColor.id == texture.id && m_boundColor.generation == texture.generation)
+				m_colorTargetFailed = true;
 		}
 
 		void GLRenderBackend::BindDepthStencil(RenderHandle depthStencil)
