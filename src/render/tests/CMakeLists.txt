@@ -177,6 +177,10 @@ if(UNIX)
             # Resize mid-run: the swapchain must be recreated at the new extent.
             add_test(NAME vulkan_present_resize COMMAND test_vulkan_present --resize)
             set_tests_properties(vulkan_present_resize PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+            # Resize/reacquire and same-layout reopen under validation (B05).
+            add_test(NAME vulkan_present_resize_validation
+                COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_validation.sh $<TARGET_FILE:test_vulkan_present> --resize)
+            set_tests_properties(vulkan_present_resize_validation PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77)
         else()
             set_tests_properties(render_golden PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"

@@ -587,6 +587,8 @@ namespace eterbase
 		struct VulkanRenderBackend::Impl
 		{
 				VkInstance instance = VK_NULL_HANDLE;
+				VkDebugUtilsMessengerEXT debugMessenger = VK_NULL_HANDLE;
+				bool debugUtilsEnabled = false;
 				VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
 				VkDevice device = VK_NULL_HANDLE;
 				VkQueue queue = VK_NULL_HANDLE;
@@ -722,6 +724,7 @@ namespace eterbase
 				// submitted and the queue is idle, then destroyed in
 				// FlushPendingDestroy.
 				std::vector<VkDescriptorPool> pendingPools;
+				bool mipTargetWarned = false;
 				std::map<PipelineKey, VkPipeline> pipelines;
 				std::map<uint64_t, VkSampler> samplers;
 				// Descriptor sets keyed on (slot, slot generation, view epoch,
@@ -809,7 +812,10 @@ namespace eterbase
 					info.usage = usage;
 					info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 					if (vkCreateBuffer(device, &info, nullptr, &buffer) != VK_SUCCESS)
+					{
+						buffer = VK_NULL_HANDLE;
 						return false;
+					}
 					VkMemoryRequirements req{};
 					vkGetBufferMemoryRequirements(device, buffer, &req);
 					VkMemoryAllocateInfo alloc{};
@@ -819,11 +825,29 @@ namespace eterbase
 														   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 					if (alloc.memoryTypeIndex == UINT32_MAX ||
 						vkAllocateMemory(device, &alloc, nullptr, &memory) != VK_SUCCESS)
+					{
+						// No half-created buffer may escape on failure (N04).
+						vkDestroyBuffer(device, buffer, nullptr);
+						buffer = VK_NULL_HANDLE;
+						memory = VK_NULL_HANDLE;
 						return false;
+					}
 					if (vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS)
+					{
+						vkFreeMemory(device, memory, nullptr);
+						vkDestroyBuffer(device, buffer, nullptr);
+						buffer = VK_NULL_HANDLE;
+						memory = VK_NULL_HANDLE;
 						return false;
+					}
 					if (mapped && vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, mapped) != VK_SUCCESS)
+					{
+						vkFreeMemory(device, memory, nullptr);
+						vkDestroyBuffer(device, buffer, nullptr);
+						buffer = VK_NULL_HANDLE;
+						memory = VK_NULL_HANDLE;
 						return false;
+					}
 					return true;
 				}
 
@@ -1181,7 +1205,15 @@ namespace eterbase
 					dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
 											  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
 											  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-					dependency.srcAccessMask = 0;
+					// The render pass loads its attachments (LOAD/STORE), so the
+					// incoming dependency must cover the writes the previous
+					// pass (or a clear/draw) made to them: srcAccessMask = 0
+					// left the load unordered against those writes when a pass
+					// was reopened on the same layout (B05).
+					dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+											   (hasDepth ? (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+															VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT)
+														 : 0);
 					dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
 											   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
 											   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
@@ -1286,7 +1318,22 @@ namespace eterbase
 				void CmdTransitionTracked(VkImage image, VkImageAspectFlags aspect, VkImageLayout& tracked,
 										  VkImageLayout newLayout, uint32_t levels = 1)
 				{
-					if (tracked == newLayout) return;
+					if (tracked == newLayout)
+					{
+						// Same layout: no transition is needed, but the
+						// consuming stage still needs an execution and memory
+						// dependency on the writes made in this layout (a
+						// default-target clear or draw followed by a DOF reopen
+						// used to skip any barrier here, B05).
+						if (cmdRecording && newLayout != VK_IMAGE_LAYOUT_UNDEFINED)
+						{
+							const VkPipelineStageFlags stage = StageForLayout(newLayout);
+							const VkAccessFlags access = AccessForLayout(newLayout);
+							CmdTransition(cmd, image, aspect, newLayout, newLayout, access, access, stage,
+										  stage, levels);
+						}
+						return;
+					}
 					if (!cmdRecording)
 					{
 						tracked = newLayout;
@@ -1371,6 +1418,24 @@ namespace eterbase
 						else if (!slot->texture.image || !slot->texture.view ||
 								 slot->texture.width == 0 || slot->texture.height == 0)
 						{
+							t.valid = true;
+							t.incomplete = true;
+							return true;
+						}
+						else if (slot->texture.mipLevels > 1)
+						{
+							// The sampled view of a mip-chained texture covers
+							// every level, and a framebuffer attachment view
+							// must have levelCount 1: a mip-chained texture is
+							// not a valid colour target (documented exception,
+							// N04). Draws and clears against it fail honestly.
+							if (!mipTargetWarned)
+							{
+								mipTargetWarned = true;
+								std::fprintf(stderr,
+											 "[VK] mip-chained texture bound as a render target; "
+											 "draws and clears against it are rejected\n");
+							}
 							t.valid = true;
 							t.incomplete = true;
 							return true;
@@ -2299,6 +2364,29 @@ namespace eterbase
 					std::vector<const char*> extensionNames;
 					for (const std::string& name : instanceExtensions)
 						extensionNames.push_back(name.c_str());
+					// VK_EXT_debug_utils lets the validation layer (when the
+					// environment enables it) report through a messenger this
+					// backend owns, so validation runs see every message (B05).
+					uint32_t availableCount = 0;
+					if (vkEnumerateInstanceExtensionProperties(nullptr, &availableCount, nullptr) == VK_SUCCESS &&
+						availableCount > 0)
+					{
+						std::vector<VkExtensionProperties> available(availableCount);
+						if (vkEnumerateInstanceExtensionProperties(nullptr, &availableCount, available.data()) == VK_SUCCESS)
+						{
+							for (const VkExtensionProperties& prop : available)
+							{
+								if (std::strcmp(prop.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0 &&
+									std::find(extensionNames.begin(), extensionNames.end(), VK_EXT_DEBUG_UTILS_EXTENSION_NAME) ==
+										extensionNames.end())
+								{
+									debugUtilsEnabled = true;
+									extensionNames.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+									break;
+								}
+							}
+						}
+					}
 					if (!extensionNames.empty())
 					{
 						instanceInfo.enabledExtensionCount = (uint32_t)extensionNames.size();
@@ -2310,7 +2398,43 @@ namespace eterbase
 						deviceFailed = true;
 						return false;
 					}
+					if (debugUtilsEnabled)
+					{
+						auto createMessenger = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+							vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT"));
+						if (createMessenger)
+						{
+							VkDebugUtilsMessengerCreateInfoEXT info{};
+							info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+							info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT |
+												   VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
+							info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+											   VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+											   VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+							info.pfnUserCallback = &Impl::DebugCallback;
+							if (createMessenger(instance, &info, nullptr, &debugMessenger) == VK_SUCCESS)
+								std::fprintf(stderr, "[VK] debug utils messenger installed\n");
+							else
+								debugMessenger = VK_NULL_HANDLE;
+						}
+					}
 					return true;
+				}
+
+				static VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
+					VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT type,
+					const VkDebugUtilsMessengerCallbackDataEXT* data, void* userData)
+				{
+					(void)type;
+					(void)userData;
+					const char* level = (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
+											? "Validation Error"
+											: "Validation Warning";
+					(void)level;
+					// The layer message already carries its "Validation Error:" /
+					// "VUID-..." prefix; print it verbatim for the log greps.
+					std::fprintf(stderr, "%s\n", (data && data->pMessage) ? data->pMessage : "(no message)");
+					return VK_FALSE;
 				}
 
 				bool EnsureDevice()
@@ -2868,6 +2992,14 @@ namespace eterbase
 						device = VK_NULL_HANDLE;
 					}
 					if (surface) { vkDestroySurfaceKHR(instance, surface, nullptr); surface = VK_NULL_HANDLE; }
+					if (debugMessenger && instance)
+					{
+						auto destroyMessenger = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+							vkGetInstanceProcAddr(instance, "vkDestroyDebugUtilsMessengerEXT"));
+						if (destroyMessenger)
+							destroyMessenger(instance, debugMessenger, nullptr);
+						debugMessenger = VK_NULL_HANDLE;
+					}
 					if (instance) vkDestroyInstance(instance, nullptr);
 					instance = VK_NULL_HANDLE;
 					deviceReady = false;
@@ -3048,12 +3180,15 @@ namespace eterbase
 				{
 					if (!m_impl->CreateImage(width, height, VK_FORMAT_R8G8B8A8_UNORM,
 											 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-											 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+											 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
 											 VK_IMAGE_ASPECT_COLOR_BIT, tex.image, tex.memory, tex.view))
 					{
 						std::fprintf(stderr, "[VK] failed to create the texture image (%ux%u)\n", width, height);
 						return false;
 					}
+					// New image and view: any cached descriptor set for this
+					// slot/generation must not survive (N04).
+					tex.viewEpoch += 1;
 					tex.width = width;
 					tex.height = height;
 					tex.mipLevels = 1;
@@ -3085,6 +3220,10 @@ namespace eterbase
 							tex.memory = VK_NULL_HANDLE;
 							tex.view = VK_NULL_HANDLE;
 							tex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+							// A retry creates a fresh image/view; the bump keeps
+							// any descriptor set cached for the dead view out of
+							// the cache (N04).
+							tex.viewEpoch += 1;
 							std::fprintf(stderr, "[VK] texture upload command failed\n");
 							return false;
 						}
@@ -3124,7 +3263,7 @@ namespace eterbase
 				VkImageView view = VK_NULL_HANDLE;
 				if (!m_impl->CreateImage(tex.width, tex.height, VK_FORMAT_R8G8B8A8_UNORM,
 										 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-										 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+										 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
 										 VK_IMAGE_ASPECT_COLOR_BIT, image, memory, view, mipLevels))
 				{
 					std::fprintf(stderr, "[VK] failed to recreate the texture mip chain\n");
@@ -3371,15 +3510,26 @@ namespace eterbase
 				m_impl->EndRenderPassIfActive();
 			if (m_impl->cmdRecording)
 			{
-				if (vkEndCommandBuffer(m_impl->cmd) == VK_SUCCESS)
+				if (vkEndCommandBuffer(m_impl->cmd) != VK_SUCCESS)
 				{
 					m_impl->cmdRecording = false;
-					VkSubmitInfo submit{};
-					submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-					submit.commandBufferCount = 1;
-					submit.pCommandBuffers = &m_impl->cmd;
-					vkQueueSubmit(m_impl->queue, 1, &submit, VK_NULL_HANDLE);
-					vkQueueWaitIdle(m_impl->queue);
+					std::fprintf(stderr, "[VK] BeginFrame failed: vkEndCommandBuffer (frame drain)\n");
+					return false;
+				}
+				m_impl->cmdRecording = false;
+				VkSubmitInfo submit{};
+				submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+				submit.commandBufferCount = 1;
+				submit.pCommandBuffers = &m_impl->cmd;
+				const VkResult submitResult = vkQueueSubmit(m_impl->queue, 1, &submit, VK_NULL_HANDLE);
+				const VkResult waitResult = submitResult == VK_SUCCESS ? vkQueueWaitIdle(m_impl->queue) : submitResult;
+				if (submitResult != VK_SUCCESS || waitResult != VK_SUCCESS)
+				{
+					// Errors from the drain are reported instead of being
+					// dropped before the ring rewind (B05).
+					std::fprintf(stderr, "[VK] BeginFrame failed: frame drain submit=%d wait=%d\n",
+								 (int)submitResult, (int)waitResult);
+					return false;
 				}
 			}
 			// The uniform and vertex rings are per-frame scratch: rewind them
@@ -3412,7 +3562,8 @@ namespace eterbase
 			m_impl->targetDepth = Impl::DepthAttach::Default;
 			if (!m_impl->swapchain) return true;
 			// A window resize changes the surface's current extent: recreate the
-			// swapchain before acquiring, not only when acquire reports it.
+			// swapchain before acquiring, not only when acquire reports it. The
+			// frame was drained above, so nothing is recording here.
 			if (!m_impl->swapchainDirty && m_impl->surface && m_impl->swapExtent.width && m_impl->swapExtent.height)
 			{
 				VkSurfaceCapabilitiesKHR caps{};
@@ -3426,18 +3577,21 @@ namespace eterbase
 				std::fprintf(stderr, "[VK] BeginFrame failed: swapchain recreation failed\n");
 				return false;
 			}
-			if (!m_impl->EnsureRecording())
-			{
-				std::fprintf(stderr, "[VK] BeginFrame failed: command buffer unavailable\n");
-				return false;
-			}
 
 			uint32_t index = 0;
 			VkResult result = vkAcquireNextImageKHR(m_impl->device, m_impl->swapchain, UINT64_MAX,
 													m_impl->imageAvailable, VK_NULL_HANDLE, &index);
 			if (result == VK_ERROR_OUT_OF_DATE_KHR)
 			{
+				// Recreate while nothing is being recorded: the acquire runs
+				// before the command buffer is started for this frame, so
+				// RecreateSwapchain() is allowed to run here (B05).
 				m_impl->swapchainDirty = true;
+				if (m_impl->cmdRecording || m_impl->renderPassActive)
+				{
+					std::fprintf(stderr, "[VK] BeginFrame failed: swapchain out of date while recording\n");
+					return false;
+				}
 				if (!m_impl->RecreateSwapchain())
 				{
 					std::fprintf(stderr, "[VK] BeginFrame failed: swapchain recreation failed\n");
@@ -3449,6 +3603,13 @@ namespace eterbase
 			if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
 			{
 				std::fprintf(stderr, "[VK] BeginFrame failed: swapchain acquire %d\n", (int)result);
+				return false;
+			}
+			// Recording starts after a successful acquire: an out-of-date
+			// reacquire never finds the command buffer in flight.
+			if (!m_impl->EnsureRecording())
+			{
+				std::fprintf(stderr, "[VK] BeginFrame failed: command buffer unavailable\n");
 				return false;
 			}
 
@@ -3519,12 +3680,18 @@ namespace eterbase
 			{
 				// Readback already submitted the frame; move the image to the
 				// present layout in a one-time command buffer.
-				m_impl->SubmitOneTime([&](VkCommandBuffer c) {
-					m_impl->CmdTransition(c, image, VK_IMAGE_ASPECT_COLOR_BIT,
-										  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-										  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0,
-										  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-				});
+				if (!m_impl->SubmitOneTime([&](VkCommandBuffer c) {
+						m_impl->CmdTransition(c, image, VK_IMAGE_ASPECT_COLOR_BIT,
+											  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+											  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0,
+											  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+					}))
+				{
+					std::fprintf(stderr, "[VK] Present failed: swapchain image transition\n");
+					m_impl->swapAcquired = false;
+					m_impl->presenting = false;
+					return false;
+				}
 			}
 
 			VkPresentInfoKHR present{};
@@ -3538,7 +3705,7 @@ namespace eterbase
 			const bool outOfDate = result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR;
 			if (outOfDate)
 				m_impl->swapchainDirty = true;
-			vkQueueWaitIdle(m_impl->queue);
+			const VkResult waitResult = vkQueueWaitIdle(m_impl->queue);
 			m_impl->swapAcquired = false;
 			m_impl->presenting = false;
 			m_impl->FlushPendingDestroy();
@@ -3547,6 +3714,13 @@ namespace eterbase
 				// Out-of-date/suboptimal are expected swapchain states (recreated
 				// next BeginFrame); any other present result is a real failure.
 				std::fprintf(stderr, "[VK] vkQueuePresentKHR failed: %d\n", (int)result);
+				return false;
+			}
+			if (waitResult != VK_SUCCESS)
+			{
+				// The final wait result is part of the present result (B05): a
+				// failed wait means the frame did not retire.
+				std::fprintf(stderr, "[VK] Present wait failed: %d\n", (int)waitResult);
 				return false;
 			}
 			return true;

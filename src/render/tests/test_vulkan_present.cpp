@@ -197,6 +197,17 @@ int main(int argc, char** argv)
 
 	Renderer renderer;
 	const uint32_t quadColor = D3DCOLOR_ARGB(255, 220, 60, 60);
+	// Every Present() result is checked: a failed submit/present/wait must fail
+	// the test instead of being discarded (P1-6 B05).
+	auto presentFrame = [&](const char* what) -> bool
+	{
+		if (!backend.Present())
+		{
+			std::printf("[FAIL] Present() failed: %s\n", what);
+			return false;
+		}
+		return true;
+	};
 
 	// Frame 1: render and present (no readback).
 	ResetState(renderer, width, height);
@@ -204,7 +215,8 @@ int main(int argc, char** argv)
 	renderer.Device()->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, kBackground, 1.0f, 0);
 	renderer.DrawQuad(width * 0.10f, height * 0.10f, width * 0.45f, height * 0.45f, quadColor);
 	STATEMANAGER.EndScene();
-	backend.Present();
+	if (!presentFrame("frame 1"))
+		return 1;
 
 	if (options.resize)
 	{
@@ -242,7 +254,8 @@ int main(int argc, char** argv)
 			std::printf("[FAIL] Readback after resize failed\n");
 			return 1;
 		}
-		backend.Present();
+		if (!presentFrame("resize"))
+			return 1;
 		const uint32_t corner = pixels[0];
 		// Sample inside the blue band of DrawScene (the bottom third, screen
 		// y=72%). Readback rows are bottom-up, so that is buffer row 28%.
@@ -273,7 +286,8 @@ int main(int argc, char** argv)
 			std::printf("[FAIL] Readback from the swapchain image failed\n");
 			return 1;
 		}
-		backend.Present();
+		if (!presentFrame("frame 2"))
+			return 1;
 
 		// Readback rows are bottom-up: screen (27%, 27%) is buffer row 73%.
 		const uint32_t centre = pixels[static_cast<size_t>(height * 73 / 100) * width + width * 27 / 100];
@@ -292,7 +306,8 @@ int main(int argc, char** argv)
 		renderer.Device()->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, kBackground, 1.0f, 0);
 		renderer.DrawQuad(60.0f, 40.0f, 100.0f, 80.0f, D3DCOLOR_ARGB(255, 60, 200, 90));
 		STATEMANAGER.EndScene();
-		backend.Present();
+		if (!presentFrame("frame 3"))
+			return 1;
 
 		// Frame 4 (P1-4 G4.3): asymmetric offset viewport on the presented
 		// target. The viewport rect is bottom-referenced like GL, so
@@ -313,7 +328,8 @@ int main(int argc, char** argv)
 			std::printf("[FAIL] Readback for the offset viewport failed\n");
 			return 1;
 		}
-		backend.Present();
+		if (!presentFrame("frame 4"))
+			return 1;
 		const uint32_t inside = vpPixels[static_cast<size_t>(height > 30 ? 30 : height / 2) * width + width / 2];
 		const uint32_t below = vpPixels[static_cast<size_t>(height > 5 ? 5 : 0) * width + width / 2];
 		const uint32_t above = vpPixels[static_cast<size_t>(height > 60 ? 60 : height - 1) * width + width / 2];
@@ -326,7 +342,64 @@ int main(int argc, char** argv)
 		}
 		renderer.Device()->SetViewport(nullptr);
 
-		std::printf("[PASS] presented 4 frames through the Vulkan swapchain (centre=0x%08x)\n", centre);
+		// Frame 5 (P1-6 B05): same-layout render pass reopen. Draw into the
+		// swapchain, switch the colour target to a render-target texture and
+		// back to the default target, then draw again. The swapchain pass is
+		// reopened with LOAD on the same layout: the earlier quad must survive
+		// (the dependency and same-layout barrier order the load after the
+		// previous pass writes).
+		ResetState(renderer, width, height);
+		STATEMANAGER.BeginScene();
+		renderer.Device()->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, kBackground, 1.0f, 0);
+		renderer.DrawQuad(width * 0.10f, height * 0.10f, width * 0.45f, height * 0.45f, quadColor);
+		LPDIRECT3DTEXTURE9 rtTexture = nullptr;
+		LPDIRECT3DSURFACE9 rtSurface = nullptr;
+		if (SUCCEEDED(renderer.Device()->CreateTexture(32, 32, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+													  D3DPOOL_DEFAULT, &rtTexture, nullptr)) &&
+			rtTexture && SUCCEEDED(rtTexture->GetSurfaceLevel(0, &rtSurface)) && rtSurface)
+		{
+			renderer.Device()->SetRenderTarget(0, rtSurface);
+			renderer.DrawQuad(0.0f, 0.0f, 32.0f, 32.0f, D3DCOLOR_ARGB(255, 40, 60, 220));
+			renderer.Device()->SetRenderTarget(0, nullptr);
+			D3DVIEWPORT9 defaultViewport = {0, 0, (DWORD)width, (DWORD)height, 0.0f, 1.0f};
+			renderer.Device()->SetViewport(&defaultViewport);
+			renderer.DrawQuad(width * 0.55f, height * 0.55f, width * 0.90f, height * 0.90f,
+							  D3DCOLOR_ARGB(255, 60, 200, 90));
+			rtSurface->Release();
+			rtTexture->Release();
+		}
+		else
+		{
+			std::printf("[FAIL] could not create the render target texture\n");
+			return 1;
+		}
+		STATEMANAGER.EndScene();
+		std::vector<uint32_t> reopenPixels(static_cast<size_t>(width) * height);
+		if (!backend.Readback(0, 0, static_cast<uint32_t>(width), static_cast<uint32_t>(height),
+							  reopenPixels.data()))
+		{
+			std::printf("[FAIL] Readback after the render target switch failed\n");
+			return 1;
+		}
+		{
+			// First quad (top-left, screen 27%,27% -> buffer row 73%) and second
+			// quad (bottom-right, screen 72%,72% -> buffer row 28%).
+			const uint32_t first = reopenPixels[static_cast<size_t>(height * 73 / 100) * width + width * 27 / 100];
+			const uint32_t second = reopenPixels[static_cast<size_t>(height * 28 / 100) * width + width * 72 / 100];
+			const uint32_t corner = reopenPixels[0];
+			std::printf("[info] reopen first=0x%08x second=0x%08x corner=0x%08x\n", first, second, corner);
+			if (((first >> 16) & 0xFF) != 220 || ((second >> 8) & 0xFF) != 200 ||
+				((second >> 16) & 0xFF) != 60 || ((corner >> 16) & 0xFF) != 0x10)
+			{
+				std::printf("[FAIL] same-layout reopen lost the earlier pass (first=0x%08x second=0x%08x)\n",
+							first, second);
+				return 1;
+			}
+		}
+		if (!presentFrame("frame 5 (same-layout reopen)"))
+			return 1;
+
+		std::printf("[PASS] presented 5 frames through the Vulkan swapchain (centre=0x%08x)\n", centre);
 	}
 
 	if (options.holdSeconds > 0 || options.visible)
