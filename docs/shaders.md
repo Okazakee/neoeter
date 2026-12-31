@@ -85,10 +85,18 @@ Dev vs installed behaviour:
   was not installed and the build carries the dev fallback, the fallback can
   mask the gap on the build machine; `NEOETER_DISABLE_SOURCE_SHADER_DIR` (test
   probe) proves the packaged path is complete.
-- Downstream packaging (devkit `dist/`) must ship the payload beside the
-  binary (`dist/shaders/{gl,gles}` for `dist/openmt2`) or in the prefix layout
-  (`<prefix>/share/neoeter/shaders/{gl,gles}` with the binary in
-  `<prefix>/bin`); see the P3-6 consolidation notes.
+- Downstream packaging (devkit `dist/`): the devkit `scripts/build.sh` and
+  `scripts/build-windows.sh` stage the `shaders` install component into
+  `dist/share/neoeter/shaders/{gl,gles}` and mirror it to
+  `dist/shaders/{gl,gles}`. The mirror is needed for the flat package layout
+  (`dist/openmt2`): from `<exedir>/../share/...` the installed-prefix root would
+  resolve outside the package, while `dist/shaders` is root 1
+  (`<exedir>/shaders`). From-source builds install the component from the
+  build tree; `--neoeter-prefix <prefix>` builds copy
+  `<prefix>/share/neoeter/shaders` instead (the prefix is produced by
+  `cmake --install <build> --prefix <prefix> --component shaders`). A missing
+  payload is an error, not a skip. The Windows script carries the same logic
+  but is not covered by the automated checks.
 
 ## Migrated shaders
 
