@@ -96,7 +96,11 @@ Dev vs installed behaviour:
   `<prefix>/share/neoeter/shaders` instead (the prefix is produced by
   `cmake --install <build> --prefix <prefix> --component shaders`). A missing
   payload is an error, not a skip. The Windows script carries the same logic
-  but is not covered by the automated checks.
+  but is not covered by the automated checks. Note: a client linked against an
+  installed prefix currently needs an explicit `-L<prefix>/lib` because the
+  installed `NeoeterConfig.cmake` does not export the `neoeter_script` link
+  name yet, and switching between prebuilt and from-source mode needs a clean
+  build tree (the prebuilt flag is cached).
 
 ## Migrated shaders
 
