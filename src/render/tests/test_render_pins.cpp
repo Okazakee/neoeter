@@ -522,7 +522,7 @@ int main()
 	};
 	drawScissoredRedOnly();
 	TEST_ASSERT(capture(other));
-	std::printf("[info] %s clear_b01 draw centre=(%u,%u,%u) corner=(%u,%u,%u)\n", rendererTag,
+	std::printf("[info] %s clear_full draw centre=(%u,%u,%u) corner=(%u,%u,%u)\n", rendererTag,
 				PixelAt(other.image, 80, 60)[0], PixelAt(other.image, 80, 60)[1], PixelAt(other.image, 80, 60)[2],
 				PixelAt(other.image, 10, 10)[0], PixelAt(other.image, 10, 10)[1], PixelAt(other.image, 10, 10)[2]);
 	TEST_ASSERT_MSG(PixelAt(other.image, 80, 60)[0] == 0xFF && PixelAt(other.image, 80, 60)[1] == 0x18 &&
@@ -534,7 +534,7 @@ int main()
 	// still the state left by the last ApplyState: the whole target clears.
 	d3d->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, D3DCOLOR_ARGB(255, 0x33, 0x66, 0x99), 1.0f, 0);
 	TEST_ASSERT(capture(other));
-	std::printf("[info] %s clear_b01 clear centre=(%u,%u,%u,%u) corner=(%u,%u,%u,%u)\n", rendererTag,
+	std::printf("[info] %s clear_full clear centre=(%u,%u,%u,%u) corner=(%u,%u,%u,%u)\n", rendererTag,
 				PixelAt(other.image, 80, 60)[0], PixelAt(other.image, 80, 60)[1], PixelAt(other.image, 80, 60)[2],
 				PixelAt(other.image, 80, 60)[3], PixelAt(other.image, 4, 4)[0], PixelAt(other.image, 4, 4)[1],
 				PixelAt(other.image, 4, 4)[2], PixelAt(other.image, 4, 4)[3]);
@@ -563,7 +563,7 @@ int main()
 	STATEMANAGER.SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
 	DrawQuad(d3d, 0xFF00FF00u);
 	TEST_ASSERT(capture(other));
-	std::printf("[info] %s clear_b01 depth centre=(%u,%u,%u)\n", rendererTag,
+	std::printf("[info] %s clear_full depth centre=(%u,%u,%u)\n", rendererTag,
 				PixelAt(other.image, 70, 60)[0], PixelAt(other.image, 70, 60)[1], PixelAt(other.image, 70, 60)[2]);
 	TEST_ASSERT_MSG(PixelAt(other.image, 70, 60)[1] == 0xFF && PixelAt(other.image, 70, 60)[0] == 0x00,
 					"Clear(ZBUFFER) must ignore ZWRITEENABLE and clear the whole depth buffer");
