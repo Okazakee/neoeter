@@ -92,6 +92,7 @@ else()
 endif()
 
 set(ETERBASE_SOURCES
+    BenchMode.cpp
     CPostIt.cpp
     CRC32.cpp
     Debug.cpp
@@ -124,6 +125,7 @@ set(ETERBASE_SOURCES
 )
 
 set(ETERBASE_HEADERS
+    ${NEOETER_INCLUDE_DIR}/Neoeter/Platform/Base/BenchMode.h
     ${NEOETER_INCLUDE_DIR}/Neoeter/Platform/Base/CPostIt.h
     ${NEOETER_INCLUDE_DIR}/Neoeter/Platform/Base/CRC32.h
     ${NEOETER_INCLUDE_DIR}/Neoeter/Platform/Base/Debug.h

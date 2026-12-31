@@ -1,6 +1,7 @@
 # src/neoeter_platform_base/tests/CMakeLists.txt
 
 set(TEST_TARGETS
+    test_bench_mode
     test_tea
     test_crc32
     test_lzo

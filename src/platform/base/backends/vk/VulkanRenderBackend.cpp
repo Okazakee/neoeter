@@ -10,6 +10,8 @@
 
 #include "VulkanRenderBackend.h"
 
+#include <Neoeter/Platform/Base/BenchMode.h>
+
 #include <Neoeter/Platform/DirectXMathCompat.h>
 
 #include <vulkan/vulkan.h>
@@ -1798,6 +1800,36 @@
 					}
 					if (extent.width == 0 || extent.height == 0) return false;
 
+					// P3-5a: OPENMT2_BENCH_NOLIMIT selects a non-blocking present mode
+					// (MAILBOX first, then IMMEDIATE); the default stays FIFO.
+					VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
+					if (Neoeter::Bench::NoLimit())
+					{
+						uint32_t presentModeCount = 0;
+						std::vector<VkPresentModeKHR> presentModes;
+						if (vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, nullptr) == VK_SUCCESS
+							&& presentModeCount > 0)
+						{
+							presentModes.resize(presentModeCount);
+							if (vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, presentModes.data()) != VK_SUCCESS)
+								presentModes.clear();
+						}
+						const VkPresentModeKHR wanted[2] = {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR};
+						for (int i = 0; i < 2; ++i)
+						{
+							if (std::find(presentModes.begin(), presentModes.end(), wanted[i]) != presentModes.end())
+							{
+								presentMode = wanted[i];
+								break;
+							}
+						}
+						const char* presentModeName = presentMode == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX"
+							: presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "IMMEDIATE"
+							: "FIFO (fallback, no non-blocking mode supported)";
+						std::fprintf(stderr, "[VK] bench no-limit: present mode %s (surface reports %u modes)\n",
+									 presentModeName, (unsigned)presentModeCount);
+					}
+
 					uint32_t formatCount = 0;
 					vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, nullptr);
 					std::vector<VkSurfaceFormatKHR> formats(formatCount);
@@ -1867,7 +1899,7 @@
 					info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 					info.preTransform = caps.currentTransform;
 					info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-					info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+					info.presentMode = presentMode;
 					info.clipped = VK_TRUE;
 					info.oldSwapchain = VK_NULL_HANDLE;
 					if (vkCreateSwapchainKHR(device, &info, nullptr, &swapchain) != VK_SUCCESS)

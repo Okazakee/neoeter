@@ -2,6 +2,7 @@
 #include <Neoeter/Render/MSWindow.h>
 #include <Neoeter/Platform/PlatformWindow.h>
 #include <Neoeter/Debug/Debug.h>
+#include <Neoeter/Platform/Base/BenchMode.h>
 
 #include "NativeWindow.h"
 
@@ -205,7 +206,16 @@ bool CMSWindow::Create(const char* c_szName, int /*brush*/, uint32_t /*cs*/, uin
 	else
 	{
 		SDL_GL_MakeCurrent(ms_pSDLWindow, ms_pGLContext);
-		SDL_GL_SetSwapInterval(1);
+		// P3-5a: OPENMT2_BENCH_NOLIMIT drops vsync for GL/GLES benchmarks; default stays 1.
+		if (Neoeter::Bench::NoLimit())
+		{
+			SDL_GL_SetSwapInterval(0);
+			Tracef("[SDL2] bench no-limit: SDL_GL_SetSwapInterval(0)\n");
+		}
+		else
+		{
+			SDL_GL_SetSwapInterval(1);
+		}
 
 		if (!Platform_LoadGLFunctions(SDLGetProcAddress))
 		{
