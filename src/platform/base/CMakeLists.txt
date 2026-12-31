@@ -30,10 +30,10 @@ endif()
 find_package(PkgConfig QUIET)
 find_library(LZO_LIBRARY NAMES lzo2 lzo REQUIRED)
 # lzo.h is a public neoeter_platform_base header, so its include directory has to be public
-# too; on Windows cross builds it comes from the deps prefix (T2.3), not the host.
+# too; on Windows cross builds it comes from the deps prefix, not the host.
 find_path(LZO_INCLUDE_DIR NAMES lzo/lzo1x.h)
 if(NOT WIN32)
-    # Windows cross builds link opengl32 from the MinGW sysroot instead (T1.5).
+    # Windows cross builds link opengl32 from the MinGW sysroot instead.
     find_package(OpenGL REQUIRED)
 endif()
 
@@ -179,7 +179,7 @@ target_compile_definitions(neoeter_platform_base PRIVATE
 # neoeter_model_grn, neoeter_model_speedtree, neoeter_terrain, neoeter_python_bindings) include the Platform
 # headers and only see definitions carried by the target they link (issue #79).
 if(WIN32)
-    # T1.5: the Windows build uses the same GL compatibility renderer as Linux.
+    # The Windows build uses the same GL compatibility renderer as Linux.
     # USE_PLATFORM_D3D_COMPAT keeps DirectXMathCompat.h as the single D3D9
     # vocabulary instead of pulling d3d9/d3dx9/dinput from the SDK.
     target_compile_definitions(neoeter_platform_base PUBLIC
@@ -220,10 +220,10 @@ target_link_libraries(neoeter_platform_base
         ${LZO_LIBRARY}
         $<$<PLATFORM_ID:Linux,Darwin>:${_NEOETER_RENDER_LIB}>
         # Windows has only GL 1.1 in opengl32.dll; the entry points above it are
-        # loaded at runtime (Platform_LoadGLFunctions, T1.4).
+        # loaded at runtime (Platform_LoadGLFunctions).
         $<$<PLATFORM_ID:Windows>:opengl32>
-        # Timer.cpp uses timeGetTime (T1.5: the first Windows link blocker
-        # after the POSIX libraries were made platform-aware in T2.5).
+        # Timer.cpp uses timeGetTime: the first Windows link blocker after
+        # the POSIX libraries were made platform-aware.
         $<$<PLATFORM_ID:Windows>:winmm>
         # error.cpp writes the crash log through imagehlp and winsock (T4.1
         # removed the MSVC #pragma comment lines that used to carry these).

@@ -46,7 +46,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endforeach()
 endif()
 
-# Find dependencies: Threads, SDL2 (both targets since T1.2), OpenGL/Freetype
+# Find dependencies: Threads, SDL2 (both targets), OpenGL/Freetype
 find_package(Threads REQUIRED)
 find_package(SDL2 REQUIRED)
 if(UNIX)
