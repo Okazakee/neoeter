@@ -112,15 +112,29 @@ float CombineAlpha(int op, int arg1, int arg2, vec4 texel, vec4 current, vec4 pr
 	return s0 * s1;                                        // GL_MODULATE / default
 }
 
+// D3D9 alpha test operates on the 8-bit alpha domain: ALPHAREF is an integer
+// and the fragment alpha after texture blending is an 8-bit value. The
+// backend passes the reference as ref/255 and the sampler returns the same
+// 8-bit alpha as a float; comparing the two float encodings directly is not
+// bit-exact across drivers (RADV unorm conversion vs the CPU-computed
+// reference differ by one ULP, so EQUAL(128) discarded alpha 128). Quantise
+// both sides to the 8-bit domain and compare integers.
+int QuantizeAlpha(float a)
+{
+	return int(clamp(a, 0.0, 1.0) * 255.0 + 0.5);
+}
+
 bool AlphaPass(float a)
 {
+	int qa = QuantizeAlpha(a);
+	int qr = QuantizeAlpha(uAlphaRef);
 	if (uAlphaFunc == 1) return false;           // NEVER
-	if (uAlphaFunc == 2) return a < uAlphaRef;   // LESS
-	if (uAlphaFunc == 3) return a == uAlphaRef;  // EQUAL
-	if (uAlphaFunc == 4) return a <= uAlphaRef;  // LESSEQUAL
-	if (uAlphaFunc == 5) return a > uAlphaRef;   // GREATER
-	if (uAlphaFunc == 6) return a != uAlphaRef;  // NOTEQUAL
-	if (uAlphaFunc == 7) return a >= uAlphaRef;  // GREATEREQUAL
+	if (uAlphaFunc == 2) return qa < qr;         // LESS
+	if (uAlphaFunc == 3) return qa == qr;        // EQUAL
+	if (uAlphaFunc == 4) return qa <= qr;        // LESSEQUAL
+	if (uAlphaFunc == 5) return qa > qr;         // GREATER
+	if (uAlphaFunc == 6) return qa != qr;        // NOTEQUAL
+	if (uAlphaFunc == 7) return qa >= qr;        // GREATEREQUAL
 	return true;                                 // ALWAYS
 }
 

@@ -20,8 +20,9 @@ states ES still has natively are applied directly.
   inverse-transpose modelview normal matrix), eye-space fog distance and
   `gl_PointSize = 1.0`.
 - **Fragment shader**: both texture stages with the D3DTOP combine tables,
-  D3DTA argument matrix, `D3DRS_TEXTUREFACTOR`, alpha test `discard`,
-  linear/exp/exp2 fog.
+  D3DTA argument matrix, `D3DRS_TEXTUREFACTOR`, alpha test in the 8-bit alpha
+  domain (fragment alpha and `ARGREF` quantised round-to-nearest to 0..255
+  before the comparison, then `discard`), linear/exp/exp2 fog.
 - **Native ES state**: blend, depth test/write/compare, cull (D3D clockwise
   front face), viewport, scissor, colour write mask, clear, FBO render targets,
   per-stage sampler objects.

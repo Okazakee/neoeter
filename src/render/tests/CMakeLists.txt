@@ -129,6 +129,13 @@ if(UNIX)
         target_include_directories(test_render_targets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_compile_options(test_render_targets PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
         add_test(NAME render_targets COMMAND test_render_targets)
+        # Alpha test comparison-domain probe: 8-bit alpha domain boundaries and the
+        # binary32 drift case (P3-4).
+        add_executable(test_alpha_ref_probe test_alpha_ref_probe.cpp support/Png.cpp ${_OFFSCREEN_SOURCE})
+        target_link_libraries(test_alpha_ref_probe PRIVATE neoeter_render ${_GOLDEN_GL_LIBS} ZLIB::ZLIB)
+        target_include_directories(test_alpha_ref_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_options(test_alpha_ref_probe PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+        add_test(NAME alpha_ref_probe COMMAND test_alpha_ref_probe)
         if(NEOETER_RENDERER STREQUAL "VK")
             # Pin the software Vulkan device (lavapipe) for the golden baseline.
             set_tests_properties(render_golden PROPERTIES
@@ -164,6 +171,10 @@ if(UNIX)
             set_tests_properties(render_targets PROPERTIES
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 120
+            )
+            set_tests_properties(alpha_ref_probe PROPERTIES
+                ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 60
             )
             # B05 frame-safety fault witnesses (one process per fault).
             foreach(_fault drain_wait present_wait acquire_out_of_date acquire_fail acquire_real_fail acquire_retry_fail record_fail recreate_fail onetime_wait upload_wait upload_wait_lost upload_wait_unproven finalize_wait destroy_idle_fail destroy_idle_lost)
@@ -228,6 +239,10 @@ if(UNIX)
             set_tests_properties(render_targets PROPERTIES
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 120
+            )
+            set_tests_properties(alpha_ref_probe PROPERTIES
+                ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
+                TIMEOUT 60
             )
             set_tests_properties(render_churn_headless PROPERTIES TIMEOUT 120)
             set_tests_properties(render_churn PROPERTIES

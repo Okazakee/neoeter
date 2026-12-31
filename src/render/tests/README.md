@@ -131,3 +131,9 @@ passes only when the log is clean.
 | `render_pins` section 8a-8d | B03: independent perspective fog (native Mesa too), fog+projective, projective Q, forced link failure |
 | `vulkan_present --resize` | N03: requires the window to report the requested new extent (240x180) and pixels at that size |
 | `run_validation.sh` | N03: requires `Insert instance layer "VK_LAYER_KHRONOS_validation"` in addition to the debug utils messenger |
+
+## P3-4 alpha test comparison-domain probe
+
+| Test | Coverage |
+|---|---|
+| `alpha_ref_probe` (GL/GLES/VK) | `test_alpha_ref_probe`: texture alpha 127/128/129 against ARGREF 128 (EQUAL/GREATER/LESS boundaries) and the binary32 drift case (stage ALPHAOP ADD 1 + 2 vs EQUAL 3). GLES asserts the 8-bit alpha-test domain comparison; GL/VK native paths run the shared cases. |

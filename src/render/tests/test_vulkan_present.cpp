@@ -41,8 +41,11 @@
 // targets the handoff/drain path rather than library bookkeeping. If that path
 // allocates, std::bad_alloc is thrown (and crosses the noexcept destructor as
 // std::terminate); the witness also counts the attempts.
-static bool g_denyHostAlloc = false;
-static unsigned g_deniedAllocAttempts = 0;
+// The toggle and the counter are thread-local (D8-N1): the denial window is
+// scoped to the thread that arms it, so a concurrent worker thread's own
+// allocations are never refused or counted.
+static thread_local bool g_denyHostAlloc = false;
+static thread_local unsigned g_deniedAllocAttempts = 0;
 
 static bool OwnImageCaller(const void* pc)
 {
