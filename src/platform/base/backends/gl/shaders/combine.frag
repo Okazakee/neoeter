@@ -8,7 +8,7 @@ uniform vec4 uStage1A;
 uniform vec4 uTexFactor;
 uniform vec4 uFogColor;
 uniform vec4 uFogParams; // x start, y end, z density, w fog mode (0 off, 1 linear, 2 exp, 3 exp2)
-// Portable fog input (B03): eye-space depth reconstructed from the same
+// Portable fog input: eye-space depth reconstructed from the same
 // projection matrix the fixed transform uses, never gl_FogFragCoord (which
 // the native Mesa 26.3.2 llvmpipe stack returns unfogged for a fragment
 // shader over the fixed-function vertex pipeline).

@@ -164,7 +164,7 @@ struct RenderState
 		// are not part of the seam, so backends do not switch the lit
 		// material to vertex colours; the client's COLORVERTEX sites are the
 		// unlit water pass (MapOutdoorWater.cpp:45) and SpeedTree (which keeps
-		// D3DMCS_MATERIAL), so the state has no observable effect today (G1.4).
+		// D3DMCS_MATERIAL), so the state has no observable effect today.
 		uint32_t colorVertex;
 		uint32_t ambient;
 		bool specularEnable;
@@ -233,7 +233,7 @@ class IRenderBackend
 		// format translation (DXT1/3/5, 16-bit expansion, BGRA). Returns false on
 		// a rejected/failed upload (bad data, unsupported format, allocation or
 		// copy failure) so the façade can surface E_FAIL and keep the texture
-		// dirty for a retry (G4.4).
+		// dirty for a retry.
 		virtual bool UploadTextureLevel(RenderHandle texture, uint32_t level,
 										uint32_t format, uint32_t width, uint32_t height,
 										const void* data, size_t size) = 0;

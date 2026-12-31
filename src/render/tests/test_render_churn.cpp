@@ -1,5 +1,5 @@
 // ============================================================================
-// test_render_churn.cpp - descriptor/material churn across frames (P1-6 B02)
+// test_render_churn.cpp - descriptor/material churn across frames
 // ============================================================================
 // The Vulkan backend caches one descriptor set per (texture slot, generation,
 // view epoch, sampler key), allocated from a fixed pool budget of 1,024 sets
@@ -213,7 +213,7 @@ int main(int argc, char** argv)
 			// Headless frame without Readback/Capture: Present only closes
 			// the render pass; the next BeginFrame drains and flushes.
 			// OPENMT2_VK_DESC_POOL_MAX_LIVE=1 with a 32-set budget trips if
-			// retired pools are not flushed there (B02).
+			// retired pools are not flushed there.
 			if (!Platform_GetRenderBackend().Present())
 			{
 				std::printf("[FAIL] %s headless Present failed frame %d\n", rendererTag, frameIndex);

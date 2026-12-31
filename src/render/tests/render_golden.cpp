@@ -99,7 +99,7 @@ namespace
 
 	constexpr uint32_t kFvfRHW = D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1;
 
-	// P1-1 parity fixtures: per-vertex specular, two texture coordinate sets.
+	// Parity fixtures: per-vertex specular, two texture coordinate sets.
 	struct VertexSpec
 	{
 			float x;
@@ -193,7 +193,7 @@ namespace
 			}
 	};
 
-	// Probe helpers for the P1-1 fixtures. The runners print every mismatch and
+	// Probe helpers for the parity fixtures. The runners print every mismatch and
 	// mark the scene failed without aborting, so one bad op does not hide the
 	// remaining probes.
 	bool ProbePixel(const render::Image& image, const char* label, int x, int y,
@@ -231,7 +231,7 @@ namespace
 						  tolerance);
 	}
 
-	// P1-4 raster probes: count pixels matching an RGB colour, or differing
+	// Raster probes: count pixels matching an RGB colour, or differing
 	// from one, inside a rectangle. Used by the fill/point/line/clip fixtures
 	// where the exact edge pixel pattern is driver-defined but coverage is not.
 	int CountPixelsNear(const render::Image& image, int x0, int y0, int x1, int y1,
@@ -862,7 +862,7 @@ namespace
 		UnbindTexture(texture);
 	}
 
-	// G3.3: mipmap chain sampling (distinct solid mips, forced minification),
+	// Mipmap chain sampling (distinct solid mips, forced minification),
 	// lower-mip overwrite (same-size update), chain recreation after a draw,
 	// sampler cache key collisions/order, per-stage samplers on one texture,
 	// and a no-mips texture with LINEAR min filter + MIPFILTER NONE.
@@ -1040,7 +1040,7 @@ namespace
 					  TexturedQuad(left, 10.0f, left + 40.0f, 50.0f, -0.5f, D3DCOLOR_ARGB(255, 255, 255, 255), 1.0f, 1.0f));
 	}
 
-	// G3.3 sampler cache key: POINT vs ANISOTROPIC filters collided in the old
+	// Sampler cache key: POINT vs ANISOTROPIC filters collided in the old
 	// 1-bit filter mask; drawing the two quads in either creation order must
 	// keep their own sampler state.
 	void SceneTextureSamplerCache(Renderer& renderer)
@@ -1073,7 +1073,7 @@ namespace
 		return ok;
 	}
 
-	// G3.3: one texture bound to both stages with different sampler state
+	// One texture bound to both stages with different sampler state
 	// (stage 0 CLAMP/POINT, stage 1 WRAP/LINEAR). The GL/GLES texture-object
 	// sampler state made the last stage overwrite the first; sampler objects
 	// give each stage its own state like VK's descriptor samplers.
@@ -1161,7 +1161,7 @@ namespace
 		return ok;
 	}
 
-	// G3.4: D3DTADDRESS_MIRROR vs MIRRORONCE on the same stripe texture.
+	// D3DTADDRESS_MIRROR vs MIRRORONCE on the same stripe texture.
 	// Left quad uses MIRROR (u=1.75 mirrors back to 0.25 -> column 0), right
 	// quad uses MIRRORONCE (u=1.75 clamps to the edge -> column 3).
 	void SceneTextureMirror(Renderer& renderer)
@@ -1200,7 +1200,7 @@ namespace
 		return ok;
 	}
 
-	// G3.4: D3DFMT_X8R8G8B8 has undefined alpha bits; D3D9 samples it opaque.
+	// D3DFMT_X8R8G8B8 has undefined alpha bits; D3D9 samples it opaque.
 	// The alpha byte is 0 in the source; drawing with SRCALPHA blending over
 	// white must still produce the opaque texel colour.
 	void SceneTextureX8R8G8B8(Renderer& renderer)
@@ -1232,7 +1232,7 @@ namespace
 		return ok;
 	}
 
-	// G3.2: DXT1/DXT3/DXT5 decode parity. Synthetic blocks pin the endpoint
+	// DXT1/DXT3/DXT5 decode parity. Synthetic blocks pin the endpoint
 	// expansion, the 4-colour rounding (Mesa uses 8-bit fixed weights), the
 	// 3-colour punch-through case, DXT3 explicit alpha and DXT5 alpha ramps in
 	// both modes.
@@ -1372,7 +1372,7 @@ namespace
 		return ok;
 	}
 
-	// G3.1: D3DTADDRESS_BORDER with the border colour (white and an ARGB
+	// D3DTADDRESS_BORDER with the border colour (white and an ARGB
 	// colour) outside the [0,1] texture coordinate range. The texture is a
 	// solid interior colour so any clamp-to-edge fallback is visible.
 	void SceneTextureBorder(Renderer& renderer)
@@ -1494,7 +1494,7 @@ namespace
 					  Quad(60.0f, 40.0f, 140.0f, 110.0f, -0.5f, D3DCOLOR_ARGB(160, 230, 80, 60)));
 	}
 
-	// --- P1-1 parity fixtures -------------------------------------------------
+	// --- Parity fixtures -------------------------------------------------
 
 	std::vector<VertexSpec> QuadSpec(float left, float top, float right, float bottom, float z,
 									 uint32_t color, uint32_t specular, float u0, float v0,
@@ -1536,7 +1536,7 @@ namespace
 		};
 	}
 
-	// G1.4: pins the documented D3DTA_SPECULAR alias (primary/diffuse colour)
+	// Pins the documented D3DTA_SPECULAR alias (primary/diffuse colour)
 	// and the D3DFVF_SPECULAR vertex-layout skip. The client never selects
 	// D3DTA_SPECULAR in a texture stage (grep in client/ and neoeter/), so the
 	// specular channel is carried for layout only and the alias is the pinned
@@ -1591,7 +1591,7 @@ namespace
 		return ok;
 	}
 
-	// G1.1: stage-1 MODULATEALPHA_ADDCOLOR two-pass specular split. Left quad
+	// Stage-1 MODULATEALPHA_ADDCOLOR two-pass specular split. Left quad
 	// textureFactor alpha 128 (<0/255> base alpha) adds glow * 0.5; right quad
 	// textureFactor alpha 0 gates the glow pass off.
 	void SceneSpecularAddColor(Renderer& renderer)
@@ -1657,7 +1657,7 @@ namespace
 		return ok;
 	}
 
-	// G1.3: stage-1 alpha combine table vs GL SetStageAlphaCombine. Rows use
+	// Stage-1 alpha combine table vs GL SetStageAlphaCombine. Rows use
 	// vertex alpha 64/128/191; columns are D3DTOP 1..10. Op 3 keeps arg1's
 	// COMPLEMENT modifier on arg2's source (GL's operand mapping contract).
 	void SceneStage1AlphaChain(Renderer& renderer)
@@ -1744,7 +1744,7 @@ namespace
 		return ok;
 	}
 
-	// G1.2: full D3DTOP colour table (ops 1..21, 25, 26) with fixed
+	// Full D3DTOP colour table (ops 1..21, 25, 26) with fixed
 	// texel/diffuse/textureFactor values, one quad per op; probes assert the
 	// D3D formula at each quad centre.
 	void SceneTexOpMatrix(Renderer& renderer)
@@ -1842,7 +1842,7 @@ namespace
 	}
 
 	// ---------------------------------------------------------------------------
-	// P1-2 (G2.1/G2.2/G2.3): render targets, depth of field, target lifecycle
+	// Render targets, depth of field, target lifecycle
 	// ---------------------------------------------------------------------------
 
 	void OrthoSize(Renderer& renderer, float width, float height)
@@ -1952,7 +1952,7 @@ namespace
 #endif
 	}
 
-	// G2.1: two differently sized colour targets alternating with the backbuffer,
+	// Two differently sized colour targets alternating with the backbuffer,
 	// a depth-only surface and a sampleable depth texture, depth occlusion, colour
 	// rebind detaching depth, viewport/state restoration.
 	void SceneRttTargets(Renderer& renderer)
@@ -2047,7 +2047,7 @@ namespace
 		return ok;
 	}
 
-	// G2.1/G2.3: complete/incomplete/lost handles, depth-only clear, wrong-kind
+	// Complete/incomplete/lost handles, depth-only clear, wrong-kind
 	// handle fallback, colour rebind detaching depth, clear on default target.
 	void SceneRttHandles(Renderer& renderer)
 	{
@@ -2151,7 +2151,7 @@ namespace
 		return ok;
 	}
 
-	// G2.3: clear before the viewport matches the target, depth-only clear, clear
+	// Clear before the viewport matches the target, depth-only clear, clear
 	// ignoring the viewport on the backbuffer, viewport/state restoration.
 	void SceneClearBeforeViewport(Renderer& renderer)
 	{
@@ -2212,7 +2212,7 @@ namespace
 		return ok;
 	}
 
-	// G2.2: depth of field over a perspective scene: the near focus plane stays
+	// Depth of field over a perspective scene: the near focus plane stays
 	// sharp, the far background is blurred by the 12-tap disc, HUD stays crisp.
 	void SceneDofQuad(Renderer& renderer)
 	{
@@ -2319,7 +2319,7 @@ namespace
 		return ok;
 	}
 
-	// G2.2: depth of field over a linear depth gradient: focus band sharp, the far
+	// Depth of field over a linear depth gradient: focus band sharp, the far
 	// side fully blurred.
 	void SceneDofGradient(Renderer& renderer)
 	{
@@ -2402,7 +2402,7 @@ namespace
 	}
 
 	// ---------------------------------------------------------------------------
-	// P1-4 G4.1: fill mode (wireframe / point) and point / line primitives
+	// Fill mode (wireframe / point) and point / line primitives
 	// ---------------------------------------------------------------------------
 
 	// D3DRS_FILLMODE = WIREFRAME on a triangle, then SOLID for the small
@@ -2571,7 +2571,7 @@ namespace
 	}
 
 	// ---------------------------------------------------------------------------
-	// P1-4 G4.3: Clear rect semantics, RangeFog, scissor, COLORWRITEENABLE,
+	// Clear rect semantics, RangeFog, scissor, COLORWRITEENABLE,
 	// offset/clipped viewport, alpha threshold, near/far clip, stencil limits
 	// ---------------------------------------------------------------------------
 
@@ -2702,7 +2702,7 @@ namespace
 		return ok;
 	}
 
-	// Asymmetric offset viewport (G4.3/F5): the seam follows GL's bottom-left
+	// Asymmetric offset viewport: the seam follows GL's bottom-left
 	// viewport convention on every backend, so D3DVIEWPORT9 y=10, height=40
 	// covers buffer rows 10..49 (image rows 70..109 top-down).
 	void SceneViewportOffset(Renderer& renderer)
@@ -2840,7 +2840,7 @@ namespace
 	}
 
 	// ---------------------------------------------------------------------------
-	// P1-4 G4.5: GL fixed-function light cache across world changes and FBO
+	// GL fixed-function light cache across world changes and FBO
 	// switches
 	// ---------------------------------------------------------------------------
 	// The GL backend caches the applied fixed-function lighting (lights,
@@ -2945,15 +2945,15 @@ namespace
 	}
 
 	// ---------------------------------------------------------------------------
-	// P1-4 G4.4: many draws per frame (vertex/uniform ring bookkeeping)
+	// Many draws per frame (vertex/uniform ring bookkeeping)
 	// ---------------------------------------------------------------------------
 	// 10x10 grid of 16x12 cells, one pass: 100 draws in one frame, each with its
 	// own vertex-ring slice and uniform slot. Pins that a densely drawn frame
 	// keeps every draw (no dropped cells, no exhaustion) on all three backends.
-	// NOTE: the Vulkan per-frame rings grow past the initial 8192 uniform slots
-	// (G4.4), but the lavapipe software ICD used by this harness hangs inside
+	// NOTE: the Vulkan per-frame rings grow past the initial 8192 uniform slots,
+	// but the lavapipe software ICD used by this harness hangs inside
 	// vkQueueWaitIdle above ~126 draws in a single command buffer (measured:
-	// 125 OK, 127 hang, with the pre-G4.4 binary too), so the growth path is
+	// 125 OK, 127 hang, with the earlier binary too), so the growth path is
 	// covered by the record-only CTest render_capacity instead.
 	void SceneManyDraws(Renderer& renderer)
 	{

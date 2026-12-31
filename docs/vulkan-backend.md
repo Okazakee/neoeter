@@ -240,7 +240,7 @@ the validation layer.
   (the sampled view covers every level; an attachment view must have
   `levelCount` 1) and the draw/clear fails honestly. GL/GLES accept the same
   binding; no client target uses a mip chain.
-- **Projective texture boundary (N04)**: VK divides the projective texture
+- **Projective texture boundary**: VK divides the projective texture
   coordinate per vertex and interpolates the result; GL/GLES divide per
   fragment. Sample points away from the boundary match exactly (`render_pins`
   projective pins); pixels exactly on the u/q = 0.5 seam can differ by one

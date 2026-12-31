@@ -1,5 +1,5 @@
 // ============================================================================
-// test_render_caps.cpp - renderer capability honesty (P1-4 G4.2)
+// test_render_caps.cpp - renderer capability honesty
 // ============================================================================
 // The D3D9 façade and the engine may query IRenderBackend::Caps() to decide
 // which fixed-function states are available. This test pins what each backend

@@ -231,7 +231,7 @@ namespace eterbase
 					case D3DTA_SPECULAR:
 						// Documented alias: the client never selects
 						// D3DTA_SPECULAR in a texture stage; pinned by the
-						// fvf_specular CTest scene (G1.4).
+						// fvf_specular CTest scene.
 						return GL_PRIMARY_COLOR;
 					case D3DTA_TEMP:
 						return GL_PREVIOUS;
@@ -377,7 +377,7 @@ namespace eterbase
 
 			TLightCache gs_lightCache = {};
 
-			// G4.3 range fog: D3D9 RANGEFOGENABLE (vertex fog) uses the eye-space
+			// Range fog: D3D9 RANGEFOGENABLE (vertex fog) uses the eye-space
 			// radial distance as the fog coordinate, which GL's fixed-function
 			// pipeline only gets through GL_FOG_COORD + a per-vertex fog array.
 			std::vector<float> gs_fogCoords;
@@ -824,7 +824,7 @@ namespace eterbase
 		} // namespace
 
 		// GL error state is sticky: an error left by an earlier call must not
-		// hide or fake the result of the operation being checked (B04).
+		// hide or fake the result of the operation being checked.
 		// DrainGLErrors discards (and reports) pending errors before an
 		// operation; CheckGLError reports what the operation itself raised.
 		void DrainGLErrors(const char* where)
@@ -926,7 +926,7 @@ namespace eterbase
 			m_caps.dxt5 = s3tc;
 			// Stencil and separate-alpha-blend state are not part of the seam,
 			// and no backend allocates stencil storage (depth16 on GL/GLES,
-			// D32_SFLOAT on Vulkan): the capability must be honest (G4.2).
+			// D32_SFLOAT on Vulkan): the capability must be honest.
 			m_caps.twoSidedStencil = false;
 			m_caps.separateAlphaBlend = false;
 			// The GL backend is the fixed-function reference implementation.
@@ -1165,7 +1165,7 @@ namespace eterbase
 				glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, mipW, mipH, 0, GL_BGRA, GL_UNSIGNED_BYTE, data);
 			}
 			// A rejected upload (size/format/out of memory) must not report
-			// success: the facade keeps the texture dirty for a retry (B04).
+			// success: the facade keeps the texture dirty for a retry.
 			const bool uploaded = !CheckGLError("UploadTextureLevel");
 			NoteUploadResult(texture, *slot, uploaded);
 			return uploaded;
@@ -1254,7 +1254,6 @@ namespace eterbase
 				// and not the default target). Clear/Draw return false and
 				// leave every framebuffer untouched; the invalid colour state
 				// persists across depth binds until a successful colour rebind
-				// (B04).
 				m_targetFailed = false;
 				m_colorTargetFailed = true;
 				m_targetNoop = false;
@@ -1277,7 +1276,7 @@ namespace eterbase
 		}
 
 		// An attachment set that makes the FBO incomplete (e.g. colour/depth
-		// size mismatch) is a real target setup failure (B04): Clear/Draw
+		// size mismatch) is a real target setup failure: Clear/Draw
 		// return false instead of dropping the operation.
 		void GLRenderBackend::RefreshTargetValidity()
 		{
@@ -1295,7 +1294,7 @@ namespace eterbase
 		// Colour-target invalidity is independent of attachment validity:
 		// m_colorTargetFailed stays set through depth binds and FBO refreshes,
 		// and a bound colour texture whose later upload was refused is invalid
-		// even though its old image may still exist (B04).
+		// even though its old image may still exist.
 		bool GLRenderBackend::EffectiveTargetFailed()
 		{
 			if (m_colorTargetFailed || m_targetFailed) return true;
@@ -1430,7 +1429,7 @@ namespace eterbase
 		{
 			// Test hook: OPENMT2_GL_COMBINE_FAIL=1 makes the combiner program
 			// unavailable so a CTest can prove the draw fails honestly instead
-			// of silently skipping the D3DTOP combines (B03).
+			// of silently skipping the D3DTOP combines.
 			const char* forceFail = std::getenv("OPENMT2_GL_COMBINE_FAIL");
 			if (forceFail && forceFail[0] == '1')
 			{
@@ -1643,7 +1642,7 @@ namespace eterbase
 		bool GLRenderBackend::Clear(uint32_t flags, uint32_t color, float z, uint32_t stencil)
 		{
 			// Drain errors raised by earlier calls first, so the check below
-			// reports only what this clear raised (B04).
+			// reports only what this clear raised.
 			DrainGLErrors("Clear");
 			EnsureDefaultFramebuffer();
 			if (EffectiveTargetFailed())
@@ -1656,7 +1655,7 @@ namespace eterbase
 			// glClear honours all three and ApplyState leaves them active, so
 			// the scissor test is switched off and the write masks opened for
 			// the clear; the saved state is restored before returning so the
-			// draw state from the last ApplyState is still in effect (B01).
+			// draw state from the last ApplyState is still in effect.
 			const GLboolean scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
 			GLboolean colorMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
 			glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
@@ -1749,7 +1748,7 @@ namespace eterbase
 		{
 			// Void seam entry point: a state that cannot be established (the
 			// combine shader is required but unavailable) is reported by the
-			// Draw() that would have used it (B03).
+			// Draw() that would have used it.
 			(void)ApplyStateChecked(state);
 		}
 
@@ -1879,7 +1878,7 @@ namespace eterbase
 				(fogMode != D3DFOG_LINEAR || state.fogEnd > state.fogStart);
 			// Fog state handed to the combiner shader: the fixed-function fog
 			// stage does not run while a fragment shader is active, so the
-			// shader evaluates the same three modes from these uniforms (B03).
+			// shader evaluates the same three modes from these uniforms.
 			const float fogModeCode = !fogActive ? 0.0f
 				: (fogMode == D3DFOG_LINEAR) ? 1.0f
 				: (fogMode == D3DFOG_EXP) ? 2.0f
@@ -2174,7 +2173,7 @@ namespace eterbase
 			{
 				if (!EnsureCombineProgram())
 				{
-					// Honest failure (B03): without the combiner program the
+					// Honest failure: without the combiner program the
 					// D3DTOP operations GL_COMBINE cannot express would be
 					// skipped while program 0 renders the raw texel.
 					if (!m_combineFailureLogged)
@@ -2239,14 +2238,14 @@ namespace eterbase
 			auto drawWithState = [this, &call](const RenderState& state, bool writeAlpha) -> bool
 			{
 				// Invalid bound target (failed allocation): fail the draw
-				// instead of drawing somewhere else (B04).
+				// instead of drawing somewhere else.
 				if (EffectiveTargetFailed())
 					return false;
 				// Bound target has no storage: the draw is the documented no-op.
 				if (m_targetNoop)
 					return true;
 				// Drain errors from earlier calls so the result below reports
-				// this draw only (B04).
+				// this draw only.
 				DrainGLErrors("Draw");
 				if (!ApplyStateChecked(state))
 					return false;
@@ -2280,7 +2279,7 @@ namespace eterbase
 				if (rangeFog)
 					glDisableClientState(0x8457 /* GL_FOG_COORD_ARRAY */);
 				// A failed draw (e.g. a rejected allocation during the state
-				// setup) must not report success (B04).
+				// setup) must not report success.
 				return !CheckGLError("Draw");
 			};
 

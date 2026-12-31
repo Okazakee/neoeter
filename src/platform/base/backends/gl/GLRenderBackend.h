@@ -69,7 +69,7 @@ namespace eterbase
 						uint32_t generation = 0;
 						ResourceKind kind = ResourceKind::Texture;
 						bool used = false;
-						// A texture upload/allocation failed (B04). Distinct from
+						// A texture upload/allocation failed. Distinct from
 						// a never-uploaded seam texture (glName 0, uploadFailed
 						// false = documented no-op target): a failed allocation
 						// bound as a colour target fails Clear/Draw.
@@ -85,7 +85,7 @@ namespace eterbase
 				bool EffectiveTargetFailed();
 				// Records an upload/finalize result; a failure on the bound
 				// colour texture latches the colour-invalid state at record
-				// time, not only when a consumer polls uploadFailed (B04b).
+				// time, not only when a consumer polls uploadFailed.
 				void NoteUploadResult(RenderHandle texture, ResourceSlot& slot, bool ok);
 				void EnsureCaps() const;
 				bool EnsureDepthOfFieldProgram();
@@ -94,7 +94,7 @@ namespace eterbase
 				// Applies a snapshot and reports whether the state could be
 				// established (false when the combine shader is required but
 				// unavailable: the draw that would have used it fails instead of
-				// silently skipping the D3DTOP combines, B03).
+				// silently skipping the D3DTOP combines).
 				bool ApplyStateChecked(const RenderState& state);
 
 				std::vector<ResourceSlot> m_resources;
@@ -104,15 +104,15 @@ namespace eterbase
 				// A seam texture with no storage is bound as the colour target:
 				// the framebuffer is incomplete by construction and draws/clears
 				// against it are the documented no-op (not a GL failure), so
-				// they skip the GL calls and report success (B04).
+				// they skip the GL calls and report success.
 				bool m_targetNoop = false;
 				// Bound colour target is invalid (failed allocation): Clear and
-				// Draw return false and leave every target untouched (B04).
+				// Draw return false and leave every target untouched.
 				bool m_targetFailed = false;
 				// Colour-invalid state (failed allocation/upload) is preserved
 				// independently of attachment validity until an explicit
 				// successful colour rebind: a depth bind or a FBO-completeness
-				// refresh must not clear it (B04).
+				// refresh must not clear it.
 				bool m_colorTargetFailed = false;
 				RenderHandle m_boundColor{0, 0};
 				uint32_t m_boundColorWidth = 0;

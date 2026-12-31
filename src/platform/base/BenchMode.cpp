@@ -8,7 +8,7 @@ namespace Neoeter::Bench
 {
 	namespace
 	{
-		// Same explicit parsing contract as the client switches (N-08): only
+		// Same explicit parsing contract as the client switches: only
 		// "1", "true", "yes" and "on" (case-insensitive, full ASCII whitespace
 		// set trimmed) are ON; unset, empty and anything else are OFF.
 		const char* const kAsciiWhitespace = " \t\r\n\v\f";

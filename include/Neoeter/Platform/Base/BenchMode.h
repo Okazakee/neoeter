@@ -3,7 +3,7 @@
 
 namespace Neoeter::Bench
 {
-	// P3-5a present-path gate: OPENMT2_BENCH_NOLIMIT, parsed with the same
+	// Present-path gate: OPENMT2_BENCH_NOLIMIT, parsed with the same
 	// explicit switch rules as the client bench flags ("1", "true", "yes",
 	// "on", case-insensitive, ASCII whitespace trimmed = on; unset, empty,
 	// "0"/"false"/"no"/"off" or any other value = off) and latched on the

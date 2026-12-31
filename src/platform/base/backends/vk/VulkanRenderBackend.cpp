@@ -34,7 +34,7 @@
 		{
 			namespace
 			{
-				// Fault injection for the B05 frame-safety witnesses: only the
+				// Fault injection for the frame-safety witnesses: only the
 				// exact named fault changes behaviour.
 				bool VkFault(const char* name)
 				{
@@ -42,7 +42,7 @@
 					return v && name && std::strcmp(v, name) == 0;
 				}
 
-				// Teardown classification counters (B05 witnesses). Static so a
+				// Teardown classification counters. Static so a
 				// test can inspect them after Platform_ResetRenderBackend() has
 				// deleted the backend instance.
 				uint64_t g_teardownNormal = 0;
@@ -50,7 +50,7 @@
 				uint64_t g_teardownUnproven = 0;
 				size_t g_teardownPendingRemaining = 0;
 				// Pending-destroy (quarantine) items actually retired by a
-				// proven wait, accumulated across backend instances (B05).
+				// proven wait, accumulated across backend instances.
 				uint64_t g_quarantineRetired = 0;
 
 // Per-frame ring capacity: a measured in-game frame peaks at 2020
@@ -337,7 +337,7 @@
 			static_assert(sizeof(FrameData) == 1568, "FrameData must match the std140 block");
 			inline float ClampColorL(float v)
 			{
-				// NaN must not reach the fixed-function UBO (E07-RF2).
+				// NaN must not reach the fixed-function UBO.
 				if (!(v > 0.0f)) return 0.0f;
 				if (v > 1.0f) return 1.0f;
 				return v;
@@ -558,7 +558,7 @@
 				uint32_t width = 0;
 				uint32_t height = 0;
 				uint32_t mipLevels = 1;
-				// B04: a failed upload/allocation is distinct from a never
+				// A failed upload/allocation is distinct from a never
 				// uploaded (storage-less) seam texture, which is the
 				// documented no-op target.
 				bool failed = false;
@@ -610,7 +610,7 @@
 
 		struct VulkanRenderBackend::Impl
 		{
-				// Intrusive link in the retained-quarantine list (B05.2-A).
+				// Intrusive link in the retained-quarantine list.
 				// Linking the live owner is allocation-free and non-throwing.
 				Impl* retainedNext = nullptr;
 				VkInstance instance = VK_NULL_HANDLE;
@@ -625,17 +625,17 @@
 				bool cmdRecording = false;
 				bool renderPassActive = false;
 				// Latched after a failed frame/device operation: blocks every
-				// further submission until teardown (B05).
+				// further submission until teardown.
 				bool frameFailed = false;
 				bool deviceReady = false;
 				bool deviceFailed = false;
 				// Set when a wait result did not prove queue completion and is
-				// not DEVICE_LOST (B05): potentially in-flight objects must not
+				// not DEVICE_LOST: potentially in-flight objects must not
 				// be released or reused afterwards.
 				bool completionUnproven = false;
 				uint64_t oneTimeBuffersFreed = 0;
 				uint64_t oneTimeBuffersLeaked = 0;
-				// Upload staging activity (B05 witnesses): copies into the
+				// Upload staging activity: copies into the
 				// staging buffer, staging creations/replacements, one-time
 				// submissions issued.
 				uint64_t uploadStagingWrites = 0;
@@ -655,7 +655,7 @@
 
 				// Desired render target (D3D render-target state).
 				// Noop = intentional storage-less no-op target; Invalid = failed
-				// allocation/bind or failed target setup (B04).
+				// allocation/bind or failed target setup.
 				enum class TargetKind : uint32_t { Default = 0, Texture = 1, Noop = 2, Invalid = 3 };
 				enum class DepthAttach : uint32_t { None = 0, Default = 1, Resource = 2 };
 				TargetKind targetKind = TargetKind::Default;
@@ -663,7 +663,7 @@
 				uint32_t targetColorGen = 0;
 				// Sticky colour-target failure (failed bind or a refused upload
 				// on the bound colour texture): persisted until an explicit
-				// successful colour rebind or the next frame (B04).
+				// successful colour rebind or the next frame.
 				bool colorTargetFailed = false;
 				DepthAttach targetDepth = DepthAttach::Default;
 				uint32_t targetDepthId = 0;
@@ -768,11 +768,11 @@
 				uint32_t descriptorPoolSetBudget = 1024;
 				uint32_t poolSetsUsed = 0;
 				// Pools retired after a set-allocation failure or by the budget
-				// accounting (B02): kept alive until the recorded frame is
+				// accounting: kept alive until the recorded frame is
 				// submitted and the queue is idle, then destroyed in
 				// FlushPendingDestroy.
 				std::vector<VkDescriptorPool> pendingPools;
-				// Descriptor pool accounting (B02): every created and destroyed
+				// Descriptor pool accounting: every created and destroyed
 				// pool is counted so a frame path that fails to flush retired
 				// pools is observable in the log. OPENMT2_VK_DESC_POOL_ACCOUNT=1
 				// prints the counters; OPENMT2_VK_DESC_POOL_MAX_LIVE=<n> is the
@@ -799,7 +799,7 @@
 				VkShaderModule vertModule = VK_NULL_HANDLE;
 				VkShaderModule fragModule = VK_NULL_HANDLE;
 
-				// Depth-of-field post-process resources (G2.2).
+				// Depth-of-field post-process resources.
 				VkDescriptorSetLayout dofSetLayout = VK_NULL_HANDLE;
 				VkPipelineLayout dofPipelineLayout = VK_NULL_HANDLE;
 				VkShaderModule dofVertModule = VK_NULL_HANDLE;
@@ -883,7 +883,7 @@
 					if (alloc.memoryTypeIndex == UINT32_MAX ||
 						vkAllocateMemory(device, &alloc, nullptr, &memory) != VK_SUCCESS)
 					{
-						// No half-created buffer may escape on failure (N04).
+						// No half-created buffer may escape on failure.
 						vkDestroyBuffer(device, buffer, nullptr);
 						buffer = VK_NULL_HANDLE;
 						memory = VK_NULL_HANDLE;
@@ -998,7 +998,7 @@
 				bool SubmitOneTime(const std::function<void(VkCommandBuffer)>& record,
 								   bool uploadWork = false)
 				{
-					// Terminal latch (B05.1): never allocate or submit anything
+					// Terminal latch: never allocate or submit anything
 					// while completion is unproven or the frame failed.
 					if (TerminalLatched("SubmitOneTime"))
 						return false;
@@ -1042,7 +1042,7 @@
 					}
 					// VK_ERROR_DEVICE_LOST is completion-equivalent: no work
 					// remains in flight. Any other wait failure does NOT prove
-					// completion (B05).
+					// completion.
 					const bool completionProven = result != VK_SUCCESS ||
 						waitResult == VK_SUCCESS || waitResult == VK_ERROR_DEVICE_LOST;
 					if (!completionProven)
@@ -1145,7 +1145,7 @@
 				// with its sets once the recorded frame has been submitted and
 				// the queue is idle), the caches are dropped and a fresh pool is
 				// created: allocations stay bounded by the live cache plus one
-				// frame of churn (B02).
+				// frame of churn.
 				void RecycleDescriptorPool()
 				{
 					if (descriptorPool)
@@ -1159,7 +1159,7 @@
 					// Fault injection: refuse a new pool while too many retired
 					// pools are still alive. A bounded one-frame retirement keeps
 					// pendingPools <= 1, so the hook only trips when retired pools
-					// pile up across frames (B02 witness).
+					// pile up across frames.
 					const long maxLive = DescPoolMaxLive();
 					if (maxLive > 0 && (long)pendingPools.size() > maxLive)
 					{
@@ -1205,7 +1205,7 @@
 
 				// Per-frame rings grow instead of dropping draws when a frame
 				// exceeds the initial 8192 uniform slots / 64 MiB vertex ring
-				// (G4.4). The replaced buffer stays alive in pendingBuffers until
+				// The replaced buffer stays alive in pendingBuffers until
 				// the recorded command buffer is submitted and the queue is idle.
 				bool GrowUbo()
 				{
@@ -1341,7 +1341,7 @@
 					// incoming dependency must cover the writes the previous
 					// pass (or a clear/draw) made to them: srcAccessMask = 0
 					// left the load unordered against those writes when a pass
-					// was reopened on the same layout (B05).
+					// was reopened on the same layout.
 					dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
 											   (hasDepth ? (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
 															VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT)
@@ -1456,7 +1456,7 @@
 						// consuming stage still needs an execution and memory
 						// dependency on the writes made in this layout (a
 						// default-target clear or draw followed by a DOF reopen
-						// used to skip any barrier here, B05).
+						// used to skip any barrier here).
 						if (cmdRecording && newLayout != VK_IMAGE_LAYOUT_UNDEFINED)
 						{
 							const VkPipelineStageFlags stage = StageForLayout(newLayout);
@@ -1549,7 +1549,7 @@
 						else if (colorTargetFailed || slot->texture.failed)
 						{
 							// Upload/allocation failed after the bind: an
-							// invalid target, not the storage-less no-op (B04a).
+							// invalid target, not the storage-less no-op.
 							t.valid = true;
 							t.invalid = true;
 							return true;
@@ -1588,7 +1588,7 @@
 						{
 							// Invalid colour target, whether the failure was at
 							// bind time or on a later refused upload while the
-							// old image still exists (B04).
+							// old image still exists.
 							t.valid = true;
 							t.invalid = true;
 							return true;
@@ -1605,8 +1605,8 @@
 							// The sampled view of a mip-chained texture covers
 							// every level, and a framebuffer attachment view
 							// must have levelCount 1: a mip-chained texture is
-							// not a valid colour target (documented exception,
-							// N04). This is a real setup failure (B04), not the
+							// not a valid colour target (documented exception)
+							// This is a real setup failure, not the
 							// storage-less no-op.
 							if (!mipTargetWarned)
 							{
@@ -1800,7 +1800,7 @@
 					}
 					if (extent.width == 0 || extent.height == 0) return false;
 
-					// P3-5a: OPENMT2_BENCH_NOLIMIT selects a non-blocking present mode
+					// OPENMT2_BENCH_NOLIMIT selects a non-blocking present mode
 					// (MAILBOX first, then IMMEDIATE); the default stays FIFO.
 					VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
 					if (Neoeter::Bench::NoLimit())
@@ -1971,20 +1971,20 @@
 					return true;
 				}
 
-				// Terminal failure latch (B05.1): while completion is unproven
+				// Terminal failure latch: while completion is unproven
 				// or a frame failed, no upload/finalize/one-time submission may
 				// touch staging storage, the queue or report success.
 				bool TerminalLatched(const char* where) const
 				{
 					if (!completionUnproven && !frameFailed)
 						return false;
-					std::fprintf(stderr, "[VK] %s rejected: terminal failure latched (B05)\n", where);
+					std::fprintf(stderr, "[VK] %s rejected: terminal failure latched\n", where);
 					return true;
 				}
 
 				// Post-acquire failure recovery: consume the imageAvailable
 				// semaphore with an empty submit, wait for it, and mark the
-				// swapchain for recreation (B05).
+				// swapchain for recreation.
 				bool RecoverAcquiredImage()
 				{
 					if (!swapAcquired) return true;
@@ -2061,7 +2061,7 @@
 				// sized the offscreen image and no swapchain image has been
 				// acquired. The D3D9 device clears the back buffer during
 				// creation, before the first SetViewport/BeginFrame, so that
-				// clear is an expected no-op instead of a failure (P1-5).
+				// clear is an expected no-op instead of a failure.
 				bool AwaitingFirstTarget() const
 				{
 					if (targetKind != TargetKind::Default) return false;
@@ -2071,7 +2071,7 @@
 
 				// A texture marked failed is invalid as a colour target; if it is
 				// the currently bound colour target the invalid state is sticky
-				// until an explicit successful colour rebind (B04).
+				// until an explicit successful colour rebind.
 				void MarkTextureFailed(RenderHandle handle, TextureResource& tex)
 				{
 					tex.failed = true;
@@ -2082,7 +2082,7 @@
 
 				// The bound seam target has no storage (a never-uploaded
 				// texture): draws and clears against it are the documented
-				// no-op (B04). A failed allocation or invalid setup is NOT
+				// no-op. A failed allocation or invalid setup is NOT
 				// this state (ResolvedTarget::invalid).
 				bool BoundTargetNoop()
 				{
@@ -2659,7 +2659,7 @@
 						extensionNames.push_back(name.c_str());
 					// VK_EXT_debug_utils lets the validation layer (when the
 					// environment enables it) report through a messenger this
-					// backend owns, so validation runs see every message (B05).
+					// backend owns, so validation runs see every message.
 					uint32_t availableCount = 0;
 					if (vkEnumerateInstanceExtensionProperties(nullptr, &availableCount, nullptr) == VK_SUCCESS &&
 						availableCount > 0)
@@ -2728,7 +2728,7 @@
 					const char* message = (data && data->pMessage) ? data->pMessage : "(no message)";
 					const char* idName = (data && data->pMessageIdName) ? data->pMessageIdName : "";
 					// Emit every validation message (with severity and VUID/id)
-					// to stderr; run_validation.sh greps this stream (B06).
+					// to stderr; run_validation.sh greps this stream.
 					if (idName[0])
 						std::fprintf(stderr, "[VK] %s %s (id=%d): %s\n", level, idName,
 									 (int)(data ? data->messageIdNumber : 0), message);
@@ -3151,7 +3151,6 @@
 				{
 					// The staging buffer may still be the source of an in-flight
 					// upload when completion is unproven: never reuse or free it
-					// (B05.1).
 					if (TerminalLatched("EnsureUploadBuffer")) return false;
 					if (uploadBuffer && uploadSize >= size) return true;
 					if (uploadBuffer)
@@ -3208,7 +3207,7 @@
 				};
 				std::vector<PendingDestroy> pendingDestroy;
 				// Number of pending-destroy items actually destroyed by
-				// FlushPendingDestroy (B05 witness: a failed Present wait must
+				// FlushPendingDestroy (a failed Present wait must
 				// not advance this).
 				uint64_t pendingDestroyFlushed = 0;
 
@@ -3217,7 +3216,7 @@
 					pendingDestroyFlushed += pendingDestroy.size() + pendingBuffers.size() +
 											 pendingFramebuffers.size() + pendingPools.size();
 					// Quarantined view/image/memory items retired by this proven
-					// wait (B05.2). Static so teardown tests can observe it after
+					// wait. Static so teardown tests can observe it after
 					// the backend instance is gone.
 					g_quarantineRetired += pendingDestroy.size();
 					for (const PendingDestroy& item : pendingDestroy)
@@ -3268,7 +3267,7 @@
 				// Returns true when the device, its children and the instance
 				// are released. Returns false when the idle wait did not prove
 				// completion: nothing is retired and the caller keeps this
-				// owner alive (B05.2). `drainRetry` marks the later wait from
+				// owner alive. `drainRetry` marks the later wait from
 				// DrainRetainedQuarantine, not a new teardown.
 				bool DestroyAll(bool drainRetry = false)
 				{
@@ -3292,8 +3291,8 @@
 							// The idle wait did not prove completion and the
 							// failure is not DEVICE_LOST: destroying or freeing
 							// objects that may still be in flight is unsafe
-							// (B05). Retire nothing; the destructor moves this
-							// owner into the retained-quarantine registry (B05.2)
+							// Retire nothing; the destructor moves this
+							// owner into the retained-quarantine registry
 							// so it stays reachable and drainable.
 							std::fprintf(stderr, "[VK] DestroyAll: vkDeviceWaitIdle failed: %d; "
 										 "completion unproven, retiring nothing\n",
@@ -3307,7 +3306,7 @@
 						}
 						if (idleResult == VK_ERROR_DEVICE_LOST)
 						{
-							// Device loss is completion-equivalent (B05): no work
+							// Device loss is completion-equivalent: no work
 							// remains in flight, so the normal teardown proceeds.
 							std::fprintf(stderr, "[VK] DestroyAll: vkDeviceWaitIdle device lost; "
 										 "completion equivalent, retiring resources\n");
@@ -3401,14 +3400,14 @@
 			if (!m_impl) return;
 			if (!m_impl->DestroyAll())
 			{
-				// Unproven teardown (B05.2): the device and its children
+				// Unproven teardown: the device and its children
 				// stay alive and owned by the process-lifetime registry
 				// instead of being deleted. A later
 				// Platform_ResetRenderBackend() and new instance do not
 				// lose them; DrainRetainedQuarantine() finishes the
 				// teardown once a wait proves completion. The transfer
 				// links the live owner into an intrusive list with a
-				// zero-initialized static head (B05.2-A): no allocation,
+				// zero-initialized static head: no allocation,
 				// no throw, no capacity limit.
 				m_impl->retainedNext = RetainedHead();
 				RetainedHead() = m_impl;
@@ -3675,7 +3674,7 @@
 			}
 			// Image limits are not enforced by every driver at vkCreateImage:
 			// reject an upload the device cannot hold instead of publishing an
-			// unusable texture (G4.4/B04).
+			// unusable texture.
 			const RenderCaps caps = Caps();
 			if (caps.maxTextureSize && (width > caps.maxTextureSize || height > caps.maxTextureSize))
 			{
@@ -3724,7 +3723,7 @@
 						return false;
 					}
 					// New image and view: any cached descriptor set for this
-					// slot/generation must not survive (N04).
+					// slot/generation must not survive.
 					tex.viewEpoch += 1;
 					tex.width = width;
 					tex.height = height;
@@ -3749,7 +3748,7 @@
 							// behind. The destination stays owned in the quarantine
 							// (pending-destroy) list until a later proven wait
 							// retires it: with unproven completion the in-flight
-							// upload may still read or write it (B05.2).
+							// upload may still read or write it.
 							m_impl->DropFramebuffersForView(tex.view);
 							if (tex.view || tex.image || tex.memory)
 								m_impl->pendingDestroy.push_back({tex.view, tex.image, tex.memory});
@@ -3760,7 +3759,7 @@
 							m_impl->MarkTextureFailed(texture, tex);
 							// A retry creates a fresh image/view; the bump keeps
 							// any descriptor set cached for the dead view out of
-							// the cache (N04).
+							// the cache.
 							tex.viewEpoch += 1;
 							std::fprintf(stderr, "[VK] texture upload command failed (destination quarantined)\n");
 							return false;
@@ -3815,7 +3814,7 @@
 				if (!m_impl->UploadLevelsToImage(image, VK_IMAGE_LAYOUT_UNDEFINED, tex.levels, mipLevels))
 				{
 					// The fresh mip destination stays owned in the quarantine
-					// until a proven wait retires it (B05.2); the previous image
+					// until a proven wait retires it; the previous image
 					// remains owned by the slot.
 					if (view || image || memory)
 						m_impl->pendingDestroy.push_back({view, image, memory});
@@ -3882,7 +3881,6 @@
 			{
 				// A recognised texture whose upload/allocation failed: invalid
 				// target, not the storage-less no-op and not the default target
-				// (B04).
 				m_impl->targetKind = Impl::TargetKind::Invalid;
 				m_impl->targetDepth = Impl::DepthAttach::None;
 				m_impl->colorTargetFailed = true;
@@ -3894,7 +3892,7 @@
 				// A colour texture without storage (never uploaded) behaves like
 				// an incomplete FBO: draws and clears against it are the
 				// documented no-op. Keep the binding identity so a later upload
-				// failure on the same resource resolves as invalid (B04a).
+				// failure on the same resource resolves as invalid.
 				m_impl->targetKind = Impl::TargetKind::Noop;
 				m_impl->targetDepth = Impl::DepthAttach::None;
 				m_impl->targetColorId = colorTexture.id;
@@ -4030,7 +4028,7 @@ if (!width || !height) return false;
 			{
 				// Expected during device creation (no target yet) and for a seam
 				// texture without storage (documented no-op target): neither is
-				// a failure (B04). Failed allocations and invalid setups fail.
+				// a failure. Failed allocations and invalid setups fail.
 				if (m_impl->AwaitingFirstTarget() || m_impl->BoundTargetNoop()) return true;
 				std::fprintf(stderr, "[VK] Clear failed: no renderable target (render pass setup)\n");
 				return false;
@@ -4106,7 +4104,7 @@ if (!width || !height) return false;
 				{
 					// A failed drain means the frame did not retire: latch the
 					// failure so no frame rewinds the rings or reuses the command
-					// buffer until teardown (B05).
+					// buffer until teardown.
 					m_impl->frameFailed = true;
 					if (!drainFault)
 						std::fprintf(stderr, "[VK] BeginFrame failed: frame drain submit=%d wait=%d\n",
@@ -4117,7 +4115,7 @@ if (!width || !height) return false;
 				// point for the headless path too, so retired descriptor pools
 				// (and other pending resources) are destroyed here. Without
 				// this flush a headless session that never calls Readback
-				// accumulated one retired pool per frame (B02).
+				// accumulated one retired pool per frame.
 				m_impl->FlushPendingDestroy();
 			}
 			// The uniform and vertex rings are per-frame scratch: rewind them
@@ -4181,7 +4179,7 @@ if (!width || !height) return false;
 			else if (!s_acquireFailFaultFired && VkFault("acquire_fail"))
 			{
 				// Injected acquire failure is classified by the production
-				// result check below (B05): the same path handles real errors.
+				// result check below: the same path handles real errors.
 				s_acquireFailFaultFired = true;
 				std::fprintf(stderr, "[VK] swapchain acquire failed (fault injected)\n");
 				result = VK_ERROR_DEVICE_LOST;
@@ -4195,7 +4193,7 @@ if (!width || !height) return false;
 				{
 					// Seam on the real call path (not the pre-call hook): the
 					// real vkAcquireNextImageKHR ran and its result is failed
-					// through the same classifier (B05 witness).
+					// through the same classifier.
 					s_acquireRealFaultFired = true;
 					std::fprintf(stderr, "[VK] swapchain acquire failed after the real call (fault injected)\n");
 					result = VK_ERROR_DEVICE_LOST;
@@ -4205,7 +4203,7 @@ if (!width || !height) return false;
 			{
 				// Recreate while nothing is being recorded: the acquire runs
 				// before the command buffer is started for this frame, so
-				// RecreateSwapchain() is allowed to run here (B05).
+				// RecreateSwapchain() is allowed to run here.
 				m_impl->swapchainDirty = true;
 				if (m_impl->cmdRecording || m_impl->renderPassActive)
 				{
@@ -4224,7 +4222,7 @@ if (!width || !height) return false;
 				if (result == VK_SUCCESS && !s_retryFaultFired && VkFault("acquire_retry_fail"))
 				{
 					// OUT_OF_DATE retry failure goes through the same
-					// classifier and latch (B05).
+					// classifier and latch.
 					s_retryFaultFired = true;
 					std::fprintf(stderr, "[VK] swapchain reacquire failed after the real call (fault injected)\n");
 					result = VK_ERROR_DEVICE_LOST;
@@ -4234,7 +4232,7 @@ if (!width || !height) return false;
 			{
 				// Every acquire failure (injected or real, including the
 				// OUT_OF_DATE retry and DEVICE_LOST) latches the frame so no
-				// further frame is submitted until teardown (B05).
+				// further frame is submitted until teardown.
 				std::fprintf(stderr, "[VK] BeginFrame failed: swapchain acquire %d\n", (int)result);
 				m_impl->frameFailed = true;
 				return false;
@@ -4248,7 +4246,7 @@ if (!width || !height) return false;
 			{
 				// The image is acquired and imageAvailable is signalled: track
 				// the acquired image and consume the semaphore before failing
-				// (B05), or latch if recovery itself fails.
+				// Or latch if recovery itself fails.
 				m_impl->swapImageIndex = index;
 				m_impl->swapAcquired = true;
 				m_impl->presenting = true;
@@ -4275,7 +4273,7 @@ if (!width || !height) return false;
 			// The acquire semaphore is waited at COLOR_ATTACHMENT_OUTPUT in
 			// every submission consuming imageAvailable (Present and WSI
 			// Readback): the transition's source scope must include that stage
-			// so the layout transition is ordered after acquisition (B07).
+			// so the layout transition is ordered after acquisition.
 			m_impl->CmdTransition(m_impl->cmd, m_impl->curColorImage, VK_IMAGE_ASPECT_COLOR_BIT,
 								  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
 								  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -4369,7 +4367,7 @@ if (!width || !height) return false;
 			if (waitResult != VK_SUCCESS)
 			{
 				// Check the wait BEFORE destroying pending resources: with the
-				// queue state unknown nothing may be proven retired (B05).
+				// queue state unknown nothing may be proven retired.
 				std::fprintf(stderr, "[VK] Present wait failed: %d\n", (int)waitResult);
 				m_impl->frameFailed = true;
 				return false;
@@ -4476,7 +4474,7 @@ if (!width || !height) return false;
 			if (!m_impl->BeginRenderPassIfNeeded())
 			{
 				// Seam texture without storage as the bound target: the draw is
-				// the documented no-op, not a failure (B04). Failed allocations
+				// the documented no-op, not a failure. Failed allocations
 				// and invalid setups fail.
 				if (m_impl->BoundTargetNoop()) return true;
 				std::fprintf(stderr, "[VK] draw dropped: render pass unavailable\n");
@@ -4517,7 +4515,7 @@ if (!width || !height) return false;
 			if (vertexCount == 0) return true;
 
 			// Ring capacity: grow the per-frame rings instead of dropping the draw
-			// (G4.4). A failed grow is an honest draw failure.
+			// A failed grow is an honest draw failure.
 			const uint32_t vertexBytes = (uint32_t)(vertexCount * stride);
 			if (m_impl->vboUsed + vertexBytes > m_impl->vboCapacity)
 			{
@@ -4929,7 +4927,7 @@ if (!width || !height) return false;
 			vkCmdSetViewport(cmd, 0, 1, &viewport);
 
 			// Scissor: D3D9 always clips to the viewport; D3DRS_SCISSORTESTENABLE
-			// with SetScissorRect intersects it further (G4.3). Rect coordinates
+			// with SetScissorRect intersects it further. Rect coordinates
 			// use the viewport convention (bottom-up rows); the presenting target
 			// converts to its top-down rows. The rect is clamped to the target
 			// because Vulkan requires a non-negative scissor inside the render
@@ -5046,7 +5044,7 @@ if (!width || !height) return false;
 			submit.pCommandBuffers = &cmd;
 			// The readback command buffer contains TRANSFER operations on the
 			// acquired swapchain image in addition to colour-attachment work:
-			// the acquire semaphore wait must gate both stages (B07).
+			// the acquire semaphore wait must gate both stages.
 			VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
 											 VK_PIPELINE_STAGE_TRANSFER_BIT;
 			if (m_impl->presenting)

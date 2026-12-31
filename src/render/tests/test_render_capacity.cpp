@@ -1,12 +1,12 @@
 // ============================================================================
-// test_render_capacity.cpp - per-frame ring capacity (P1-4 G4.4)
+// test_render_capacity.cpp - per-frame ring capacity
 // ============================================================================
 // Record-only capacity test: creates the real device behind the D3D9 façade,
 // issues 10,000 DrawPrimitiveUP calls (one quad each) in a single frame and
 // asserts every HRESULT is S_OK.
 //
 // On Vulkan a frame with 10,000 draws needs more than the initial 8192
-// uniform slots, so the uniform/vertex rings have to grow (the pre-G4.4 code
+// uniform slots, so the uniform/vertex rings have to grow (the code before ring growth
 // printed "[VK] uniform buffer exhausted" and silently dropped draws). The
 // backend log is captured and asserted: the growth line must be present and
 // no exhaustion line may appear.
@@ -14,7 +14,7 @@
 // The frame is deliberately never submitted (no Clear/Draw readback and no
 // Present): the lavapipe software ICD used by this harness hangs inside
 // vkQueueWaitIdle above ~126 draws in a single command buffer (measured 125 OK
-// / 127 hang, also with the pre-G4.4 backend), which is a driver limit, not a
+// / 127 hang, also with the earlier backend), which is a driver limit, not a
 // seam behaviour. The GPU-side result of a dense frame is covered by the
 // many_draws golden scene at a driver-safe draw count.
 

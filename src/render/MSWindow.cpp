@@ -206,7 +206,7 @@ bool CMSWindow::Create(const char* c_szName, int /*brush*/, uint32_t /*cs*/, uin
 	else
 	{
 		SDL_GL_MakeCurrent(ms_pSDLWindow, ms_pGLContext);
-		// P3-5a: OPENMT2_BENCH_NOLIMIT drops vsync for GL/GLES benchmarks; default stays 1.
+		// OPENMT2_BENCH_NOLIMIT drops vsync for GL/GLES benchmarks; default stays 1.
 		if (Neoeter::Bench::NoLimit())
 		{
 			SDL_GL_SetSwapInterval(0);

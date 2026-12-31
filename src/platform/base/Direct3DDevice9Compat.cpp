@@ -103,7 +103,7 @@ RenderHandle IDirect3DTexture9::GetTextureHandle()
 		{
 			// A failed upload must not publish an allocated-but-unusable
 			// handle: the texture stays unbound (handle 0) until an UnlockRect
-			// retry succeeds (G4.4/B04).
+			// retry succeeds.
 			if (!UploadToBackend())
 				return RenderHandle{0, 0};
 		}
@@ -163,7 +163,7 @@ HRESULT IDirect3DTexture9::LockRect(UINT Level, D3DLOCKED_RECT* pLockedRect, con
 
 HRESULT IDirect3DTexture9::UnlockRect(UINT)
 {
-	// Honest failure (G4.4): a rejected upload leaves the texture dirty so a
+	// Honest failure: a rejected upload leaves the texture dirty so a
 	// later UnlockRect retries, and the HRESULT reports E_FAIL.
 	return UploadToBackend() ? S_OK : E_FAIL;
 }
@@ -243,7 +243,7 @@ bool IDirect3DTexture9::UploadToBackend()
 		return true;
 	}
 	// Keep m_dirty so a later UnlockRect retries, and drop the backend handle so
-	// an allocated-but-unusable name is never published (G4.4/B04).
+	// an allocated-but-unusable name is never published.
 	Backend().Destroy(m_handle);
 	m_handle = RenderHandle{0, 0};
 	return false;
@@ -596,7 +596,7 @@ HRESULT IDirect3DDevice9::SetRenderTarget(DWORD RenderTargetIndex, IDirect3DSurf
 	{
 		// Recognised texture whose lazy upload/allocation failed: do not
 		// silently bind the default target (handle 0). Mark the bound target
-		// invalid so Clear/Draw return E_FAIL and nothing else is touched (B04).
+		// invalid so Clear/Draw return E_FAIL and nothing else is touched.
 		m_renderTargetFailed = true;
 		m_inRenderTarget = false;
 		return S_OK;

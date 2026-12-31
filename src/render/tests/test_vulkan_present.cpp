@@ -34,7 +34,7 @@
 #include <thread>
 #include <vector>
 
-// Allocator-denial fault hook (B05.2-A witness): a bounded window with a
+// Allocator-denial fault hook: a bounded window with a
 // failing global operator new for calls made from this executable's own code
 // (the backend and test are statically linked). Allocations inside loaded
 // shared libraries (Vulkan loader/layers/driver) are left alone so the denial
@@ -259,7 +259,7 @@ int main(int argc, char** argv)
 	}
 	if (options.validationProbe)
 	{
-		// Purpose-built validation message (B06): destroying a surface that a
+		// Purpose-built validation message: destroying a surface that a
 		// live swapchain still uses must make the validation layer report a
 		// VUID through the backend's debug-utils callback. The process still
 		// exits 0, so run_validation.sh can only fail if message delivery works.
@@ -282,7 +282,7 @@ int main(int argc, char** argv)
 	const uint32_t quadColor = D3DCOLOR_ARGB(255, 220, 60, 60);
 	if (options.fault)
 	{
-		// B05 fault-injection witnesses: every failure path must either recover
+		// Fault-injection witnesses: every failure path must either recover
 		// the acquired image/semaphore or latch the frame state, and every
 		// later submission must be blocked until teardown.
 		const char* fault = options.fault;
@@ -331,13 +331,13 @@ int main(int argc, char** argv)
 				std::printf("[FAIL] drain_wait: failure not latched\n");
 				return 1;
 			}
-			std::printf("[PASS] B05 drain wait failure latched (further frames blocked)\n");
+			std::printf("[PASS] drain wait failure latched (further frames blocked)\n");
 		}
 		else if (!std::strcmp(fault, "present_wait"))
 		{
 			// Create a deferred pending-destroy entry inside the recorded
 			// frame, then fail the present wait: the failed wait must prevent
-			// pending resources from being destroyed (B05).
+			// pending resources from being destroyed.
 			RenderHandle pendingTex = backend.CreateTexture();
 			std::vector<uint8_t> px(4 * 4 * 4, 0x40);
 			if (!backend.UploadTextureLevel(pendingTex, 0, D3DFMT_A8R8G8B8, 4, 4, px.data(), px.size()) ||
@@ -382,7 +382,7 @@ int main(int argc, char** argv)
 				std::printf("[FAIL] present_wait: failure not latched\n");
 				return 1;
 			}
-			std::printf("[PASS] B05 present wait failure latched and kept %zu pending-destroy items\n",
+			std::printf("[PASS] present wait failure latched and kept %zu pending-destroy items\n",
 						pendingBefore);
 		}
 		else if (!std::strcmp(fault, "acquire_out_of_date"))
@@ -407,7 +407,7 @@ int main(int argc, char** argv)
 				std::printf("[FAIL] acquire_out_of_date: second frame failed\n");
 				return 1;
 			}
-			std::printf("[PASS] B05 OUT_OF_DATE acquire recreated the swapchain and rendered\n");
+			std::printf("[PASS] OUT_OF_DATE acquire recreated the swapchain and rendered\n");
 		}
 		else if (!std::strcmp(fault, "acquire_fail"))
 		{
@@ -416,29 +416,29 @@ int main(int argc, char** argv)
 				std::printf("[FAIL] acquire_fail: failure not latched\n");
 				return 1;
 			}
-			std::printf("[PASS] B05 acquire failure latched (further frames blocked)\n");
+			std::printf("[PASS] acquire failure latched (further frames blocked)\n");
 		}
 		else if (!std::strcmp(fault, "acquire_real_fail"))
 		{
 			// The seam fails the result of the real vkAcquireNextImageKHR call
-			// (not the pre-call hook): it must latch and block reuse (B05).
+			// (not the pre-call hook): it must latch and block reuse.
 			if (SUCCEEDED(renderer.Device()->BeginScene()) || !blockAll())
 			{
 				std::printf("[FAIL] acquire_real_fail: real acquire error not latched\n");
 				return 1;
 			}
-			std::printf("[PASS] B05 real acquire error latched (further frames blocked)\n");
+			std::printf("[PASS] real acquire error latched (further frames blocked)\n");
 		}
 		else if (!std::strcmp(fault, "acquire_retry_fail"))
 		{
 			// OUT_OF_DATE recreate followed by a failed real reacquire must
-			// go through the same classifier and latch (B05).
+			// go through the same classifier and latch.
 			if (SUCCEEDED(renderer.Device()->BeginScene()) || !blockAll())
 			{
 				std::printf("[FAIL] acquire_retry_fail: reacquire error not latched\n");
 				return 1;
 			}
-			std::printf("[PASS] B05 OUT_OF_DATE retry failure latched (further frames blocked)\n");
+			std::printf("[PASS] OUT_OF_DATE retry failure latched (further frames blocked)\n");
 		}
 		else if (!std::strcmp(fault, "record_fail"))
 		{
@@ -459,7 +459,7 @@ int main(int argc, char** argv)
 				std::printf("[FAIL] record_fail: recovered pixels or present wrong\n");
 				return 1;
 			}
-			std::printf("[PASS] B05 post-acquire record failure recovered the image and semaphore\n");
+			std::printf("[PASS] post-acquire record failure recovered the image and semaphore\n");
 		}
 		else if (!std::strcmp(fault, "recreate_fail"))
 		{
@@ -481,13 +481,13 @@ int main(int argc, char** argv)
 				std::printf("[FAIL] recreate_fail: failure not latched\n");
 				return 1;
 			}
-			std::printf("[PASS] B05 swapchain recreate failure latched (further frames blocked)\n");
+			std::printf("[PASS] swapchain recreate failure latched (further frames blocked)\n");
 		}
 		else if (!std::strcmp(fault, "onetime_wait"))
 		{
 			// Present after Readback submits a one-time layout transition: a
 			// failed wait must latch and leave the command buffer in flight
-			// instead of freeing it (B05).
+			// instead of freeing it.
 			if (!drawFrame(width, height))
 			{
 				std::printf("[FAIL] onetime_wait: frame draw failed\n");
@@ -525,12 +525,12 @@ int main(int argc, char** argv)
 				std::printf("[FAIL] onetime_wait: failure not latched\n");
 				return 1;
 			}
-			std::printf("[PASS] B05 one-time wait failure latched and kept the command buffer in flight\n");
+			std::printf("[PASS] one-time wait failure latched and kept the command buffer in flight\n");
 		}
 		else if (!std::strcmp(fault, "upload_wait") || !std::strcmp(fault, "upload_wait_lost") ||
 				 !std::strcmp(fault, "upload_wait_unproven") || !std::strcmp(fault, "finalize_wait"))
 		{
-			// B05.1/B05.2 bounded after-upload wait fault: the failed upload
+			// Bounded after-upload wait fault: the failed upload
 			// destination stays quarantined, every retry/finalize is rejected
 			// before touching staging or submitting, and a later proven wait
 			// drains the quarantine (normal and device-lost teardown); on an
@@ -650,7 +650,7 @@ int main(int argc, char** argv)
 				 !std::strcmp(fault, "destroy_idle_lost"))
 		{
 			// Teardown with queued pending-destroy work: the idle wait result
-			// decides whether resources may be retired (B05).
+			// decides whether resources may be retired.
 			RenderHandle pendingTex = backend.CreateTexture();
 			std::vector<uint8_t> px(4 * 4 * 4, 0x40);
 			if (!backend.UploadTextureLevel(pendingTex, 0, D3DFMT_A8R8G8B8, 4, 4, px.data(), px.size()) ||
@@ -681,7 +681,7 @@ int main(int argc, char** argv)
 		}
 		device.Destroy();
 		SDL_DestroyWindow(window);
-		// B05.2-A: deny host allocations across the unproven-teardown handoff
+		// Deny host allocations across the unproven-teardown handoff
 		// into the retained registry. The handoff must not allocate (it links
 		// the live owner into an intrusive list); any attempt fails the test,
 		// and in the old vector handoff the bad_alloc terminates the process.
@@ -705,7 +705,7 @@ int main(int argc, char** argv)
 		if (!std::strcmp(options.fault, "upload_wait_unproven"))
 		{
 			using eterbase::vk::VulkanRenderBackend;
-			// B05.2 post-reset ownership witness: the unproven owner must
+			// Post-reset ownership witness: the unproven owner must
 			// survive Platform_ResetRenderBackend() in the retained
 			// quarantine registry with the failed tuple still live.
 			if (VulkanRenderBackend::RetainedQuarantineOwnerCount() != 1 ||
@@ -800,7 +800,7 @@ int main(int argc, char** argv)
 							eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining());
 				return 1;
 			}
-			std::printf("[PASS] B05 unproven idle wait retired nothing (%zu pending kept)\n",
+			std::printf("[PASS] unproven idle wait retired nothing (%zu pending kept)\n",
 						eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining());
 		}
 		else if (!std::strcmp(options.fault, "destroy_idle_lost"))
@@ -818,7 +818,7 @@ int main(int argc, char** argv)
 							eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining());
 				return 1;
 			}
-			std::printf("[PASS] B05 device-lost teardown completed and retired resources\n");
+			std::printf("[PASS] device-lost teardown completed and retired resources\n");
 		}
 		else if (!std::strcmp(options.fault, "onetime_wait"))
 		{
@@ -875,7 +875,7 @@ int main(int argc, char** argv)
 							eterbase::vk::VulkanRenderBackend::TeardownPendingItemsRemaining());
 				return 1;
 			}
-			std::printf("[PASS] B05 upload wait fault quarantined the destination, rejected retries "
+			std::printf("[PASS] upload wait fault quarantined the destination, rejected retries "
 						"without touching staging, and a successful wait drained the quarantine "
 						"(%zu items); restart clean\n", witnessQuarantine);
 		}
@@ -900,7 +900,7 @@ int main(int argc, char** argv)
 							witnessQuarantine);
 				return 1;
 			}
-			std::printf("[PASS] B05 device-lost teardown drained the upload quarantine (%zu items)\n",
+			std::printf("[PASS] device-lost teardown drained the upload quarantine (%zu items)\n",
 						witnessQuarantine);
 		}
 		else if (!std::strcmp(options.fault, "upload_wait_unproven"))
@@ -940,7 +940,7 @@ int main(int argc, char** argv)
 							witnessQuarantine);
 				return 1;
 			}
-			std::printf("[PASS] B05.2 unproven teardown retained the upload quarantine across reset, "
+			std::printf("[PASS] unproven teardown retained the upload quarantine across reset, "
 					"a proven wait retired %zu item(s), restart clean\n", witnessQuarantine);
 		}
 		else if (!std::strcmp(options.fault, "finalize_wait"))
@@ -964,13 +964,13 @@ int main(int argc, char** argv)
 							witnessQuarantine);
 				return 1;
 			}
-			std::printf("[PASS] B05 finalize wait fault quarantined the mip destination, rejected "
+			std::printf("[PASS] finalize wait fault quarantined the mip destination, rejected "
 						"retries, and normal teardown drained it (%zu items)\n", witnessQuarantine);
 		}
 		return 0;
 	}
 	// Every Present() result is checked: a failed submit/present/wait must fail
-	// the test instead of being discarded (P1-6 B05).
+	// the test instead of being discarded.
 	auto presentFrame = [&](const char* what) -> bool
 	{
 		if (!backend.Present())
@@ -1087,7 +1087,7 @@ int main(int argc, char** argv)
 		if (!presentFrame("frame 3"))
 			return 1;
 
-		// Frame 4 (P1-4 G4.3): asymmetric offset viewport on the presented
+		// Frame 4: asymmetric offset viewport on the presented
 		// target. The viewport rect is bottom-referenced like GL, so
 		// D3DVIEWPORT9 y=10 height=40 fills buffer rows 10..49 in the bottom-up
 		// readback, the same contract as the headless offscreen target.
@@ -1120,7 +1120,7 @@ int main(int argc, char** argv)
 		}
 		renderer.Device()->SetViewport(nullptr);
 
-		// Frame 5 (P1-6 B05): same-layout render pass reopen. Draw into the
+		// Frame 5: same-layout render pass reopen. Draw into the
 		// swapchain, switch the colour target to a render-target texture and
 		// back to the default target, then draw again. The swapchain pass is
 		// reopened with LOAD on the same layout: the earlier quad must survive

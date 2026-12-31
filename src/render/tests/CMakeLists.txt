@@ -94,21 +94,21 @@ if(UNIX)
 
         add_test(NAME render_golden COMMAND test_render_golden)
 
-        # Capability honesty (P1-4 G4.2): same offscreen harness, no rendering.
+        # Capability honesty: same offscreen harness, no rendering.
         add_executable(test_render_caps test_render_caps.cpp ${_OFFSCREEN_SOURCE})
         target_link_libraries(test_render_caps PRIVATE neoeter_render ${_GOLDEN_GL_LIBS})
         target_include_directories(test_render_caps PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_compile_options(test_render_caps PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
         add_test(NAME render_caps COMMAND test_render_caps)
 
-        # Per-frame ring capacity (P1-4 G4.4): record-only 10,000-draw frame.
+        # Per-frame ring capacity: record-only 10,000-draw frame.
         add_executable(test_render_capacity test_render_capacity.cpp ${_OFFSCREEN_SOURCE})
         target_link_libraries(test_render_capacity PRIVATE neoeter_render ${_GOLDEN_GL_LIBS})
         target_include_directories(test_render_capacity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_compile_options(test_render_capacity PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
         add_test(NAME render_capacity COMMAND test_render_capacity)
 
-        # Leftover state pins and the pipeline key matrix (P1-5 G5.4): stages
+        # Leftover state pins and the pipeline key matrix: stages
         # 2-7 ignored, COLORVERTEX inert, D3DTA aliases, PSIZE skip, and one
         # single-field state variation per pipeline key field.
         add_executable(test_render_pins test_render_pins.cpp support/Png.cpp ${_OFFSCREEN_SOURCE})
@@ -116,21 +116,21 @@ if(UNIX)
         target_include_directories(test_render_pins PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_compile_options(test_render_pins PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
         add_test(NAME render_pins COMMAND test_render_pins)
-        # Descriptor-pool churn (P1-6 B02): 1,200 texture generations across 30
+        # Descriptor-pool churn: 1,200 texture generations across 30
         # frames, beyond the 1,024/2,048 descriptor budget.
         add_executable(test_render_churn test_render_churn.cpp support/Png.cpp ${_OFFSCREEN_SOURCE})
         target_link_libraries(test_render_churn PRIVATE neoeter_render ${_GOLDEN_GL_LIBS} ZLIB::ZLIB)
         target_include_directories(test_render_churn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_compile_options(test_render_churn PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
         add_test(NAME render_churn COMMAND test_render_churn)
-        # Target-state split and failure propagation (P1-7 B04).
+        # Target-state split and failure propagation.
         add_executable(test_render_targets test_render_targets.cpp support/Png.cpp ${_OFFSCREEN_SOURCE})
         target_link_libraries(test_render_targets PRIVATE neoeter_render ${_GOLDEN_GL_LIBS} ZLIB::ZLIB)
         target_include_directories(test_render_targets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_compile_options(test_render_targets PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
         add_test(NAME render_targets COMMAND test_render_targets)
         # Alpha test comparison-domain probe: 8-bit alpha domain boundaries and the
-        # binary32 drift case (P3-4).
+        # binary32 drift case.
         add_executable(test_alpha_ref_probe test_alpha_ref_probe.cpp support/Png.cpp ${_OFFSCREEN_SOURCE})
         target_link_libraries(test_alpha_ref_probe PRIVATE neoeter_render ${_GOLDEN_GL_LIBS} ZLIB::ZLIB)
         target_include_directories(test_alpha_ref_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -151,7 +151,7 @@ if(UNIX)
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 300 SKIP_RETURN_CODE 77
             )
-            # Capability honesty (P1-4 G4.2) on the pinned software device.
+            # Capability honesty on the pinned software device.
             set_tests_properties(render_caps PROPERTIES
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 60
@@ -176,7 +176,7 @@ if(UNIX)
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe"
                 TIMEOUT 60
             )
-            # B05 frame-safety fault witnesses (one process per fault).
+            # Frame-safety fault witnesses (one process per fault).
             foreach(_fault drain_wait present_wait acquire_out_of_date acquire_fail acquire_real_fail acquire_retry_fail record_fail recreate_fail onetime_wait upload_wait upload_wait_lost upload_wait_unproven finalize_wait destroy_idle_fail destroy_idle_lost)
                 add_test(NAME vulkan_fault_${_fault}
                          COMMAND test_vulkan_present --fault ${_fault})
@@ -194,7 +194,7 @@ if(UNIX)
                 ENVIRONMENT "VK_LOADER_DRIVERS_SELECT=lvp_icd*;LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;OPENMT2_VK_DESC_POOL_SETS=32"
                 TIMEOUT 240 SKIP_RETURN_CODE 77
             )
-            # Headless churn without per-frame capture (P1-7 B02): 3 frames x
+            # Headless churn without per-frame capture: 3 frames x
             # 40 draws, 32-set budget, retired pools must be flushed at the
             # next BeginFrame idle point; MAX_LIVE=1 turns accumulated retired
             # pools into a pool-creation refusal.
@@ -223,7 +223,7 @@ if(UNIX)
             # Resize mid-run: the swapchain must be recreated at the new extent.
             add_test(NAME vulkan_present_resize COMMAND test_vulkan_present --resize)
             set_tests_properties(vulkan_present_resize PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
-            # Resize/reacquire and same-layout reopen under validation (B05).
+            # Resize/reacquire and same-layout reopen under validation.
             add_test(NAME vulkan_present_resize_validation
                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_validation.sh $<TARGET_FILE:test_vulkan_present> --resize)
             set_tests_properties(vulkan_present_resize_validation PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77)

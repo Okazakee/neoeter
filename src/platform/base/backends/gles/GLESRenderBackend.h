@@ -9,7 +9,7 @@
 // translated into a small GLSL ES 3.00 program plus fixed-function GLES state
 // (blend, depth, cull, viewport, clear).
 //
-// Scope: the fixed-function subset the headless golden and E06 scenes
+// Scope: the fixed-function subset the headless golden and GLES client scenes
 // exercise (vertex colour, fixed-function lighting from lights/material,
 // two texture stages with the GL backend's combine/texgen semantics, alpha
 // test, linear/exp fog, depth, cull, viewport, clear) plus the depth-of-field
@@ -77,7 +77,7 @@ namespace eterbase
 						uint32_t generation = 0;
 						ResourceKind kind = ResourceKind::Texture;
 						bool used = false;
-						// See GLRenderBackend::ResourceSlot::uploadFailed (B04).
+						// See GLRenderBackend::ResourceSlot::uploadFailed.
 						bool uploadFailed = false;
 						uint32_t width = 0;
 						uint32_t height = 0;
@@ -90,7 +90,7 @@ namespace eterbase
 				bool EffectiveTargetFailed();
 				// Records an upload/finalize result; a failure on the bound
 				// colour texture latches the colour-invalid state at record
-				// time, not only when a consumer polls uploadFailed (B04b).
+				// time, not only when a consumer polls uploadFailed.
 				void NoteUploadResult(RenderHandle texture, ResourceSlot& slot, bool ok);
 				void EnsureCaps() const;
 				void EnsureSamplers();
@@ -105,12 +105,12 @@ namespace eterbase
 				bool m_defaultCaptured = false;
 				// A seam texture with no storage bound as the colour target: the
 				// framebuffer is incomplete by construction and draws/clears
-				// against it are the documented no-op (B04).
+				// against it are the documented no-op.
 				bool m_targetNoop = false;
-				// Bound target invalid (failed allocation): Clear/Draw fail (B04).
+				// Bound target invalid (failed allocation): Clear/Draw fail.
 				bool m_targetFailed = false;
 				// Colour-invalid state preserved across depth binds and FBO
-				// refreshes until an explicit successful colour rebind (B04).
+				// refreshes until an explicit successful colour rebind.
 				bool m_colorTargetFailed = false;
 				RenderHandle m_boundColor{0, 0};
 				uint32_t m_boundColorWidth = 0;

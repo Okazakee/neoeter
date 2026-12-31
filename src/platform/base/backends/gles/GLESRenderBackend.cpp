@@ -256,7 +256,7 @@ namespace eterbase
 		} // namespace
 
 		// GL error state is sticky: an error left by an earlier call must not
-		// hide or fake the result of the operation being checked (B04).
+		// hide or fake the result of the operation being checked.
 		void DrainGLErrors(const char* where)
 		{
 			for (GLenum e = glGetError(); e != GL_NO_ERROR; e = glGetError())
@@ -712,7 +712,7 @@ namespace eterbase
 				glTexImage2D(GL_TEXTURE_2D, (GLint)level, GL_RGBA, mipW, mipH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
 			}
 			// A rejected upload (size/format/out of memory) must not report
-			// success: the facade keeps the texture dirty for a retry (B04).
+			// success: the facade keeps the texture dirty for a retry.
 			const bool uploaded = !CheckGLError("UploadTextureLevel");
 			NoteUploadResult(texture, *slot, uploaded);
 			return uploaded;
@@ -792,7 +792,7 @@ namespace eterbase
 			{
 				// Failed allocation: invalid target, not the no-op target and
 				// not the default target. The invalid colour state persists
-				// across depth binds until a successful colour rebind (B04).
+				// across depth binds until a successful colour rebind.
 				m_targetFailed = false;
 				m_colorTargetFailed = true;
 				m_targetNoop = false;
@@ -815,7 +815,7 @@ namespace eterbase
 		}
 
 		// An attachment set that makes the FBO incomplete (e.g. colour/depth
-		// size mismatch) is a real target setup failure (B04).
+		// size mismatch) is a real target setup failure.
 		void GLESRenderBackend::RefreshTargetValidity()
 		{
 			if (m_targetNoop)
@@ -832,7 +832,7 @@ namespace eterbase
 		// Colour-target invalidity is independent of attachment validity:
 		// m_colorTargetFailed stays set through depth binds and FBO refreshes,
 		// and a bound colour texture whose later upload was refused is invalid
-		// even though its old image may still exist (B04).
+		// even though its old image may still exist.
 		bool GLESRenderBackend::EffectiveTargetFailed()
 		{
 			if (m_colorTargetFailed || m_targetFailed) return true;
@@ -1042,7 +1042,7 @@ namespace eterbase
 			// three and ApplyState leaves them active, so the scissor test is
 			// switched off and the write masks opened for the clear; the saved
 			// state is restored before returning so the draw state from the
-			// last ApplyState is still in effect (B01).
+			// last ApplyState is still in effect.
 			const GLboolean scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
 			GLboolean colorMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
 			glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
@@ -1719,7 +1719,7 @@ namespace eterbase
 			if (!writeAlpha)
 				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 			// A failed draw (rejected buffer allocation, link/driver error)
-			// must not report success (B04).
+			// must not report success.
 			return !CheckGLError("DrawOnce");
 		}
 

@@ -1,5 +1,5 @@
 // ============================================================================
-// test_render_pins.cpp - P1-5 leftover pins (documented parity exceptions)
+// test_render_pins.cpp - leftover pins (documented parity exceptions)
 // ============================================================================
 // The D3D9 façade carries a few states that the seam stores but the backends
 // deliberately do not apply, plus the per-draw pipeline key that must never
@@ -508,7 +508,7 @@ int main()
 		TEST_ASSERT_MSG(repeat.hash == base.hash, "baseline frame must be reproducible after a variation");
 	}
 
-	// ------------------------------------------- 7. full-target Clear (P1-6 B01)
+	// ------------------------------------------- 7. full-target Clear
 	TEST_SECTION("Clear clears the whole target ignoring scissor and colour/depth write masks");
 	auto drawScissoredRedOnly = [&]()
 	{
@@ -568,7 +568,7 @@ int main()
 	TEST_ASSERT_MSG(PixelAt(other.image, 70, 60)[1] == 0xFF && PixelAt(other.image, 70, 60)[0] == 0x00,
 					"Clear(ZBUFFER) must ignore ZWRITEENABLE and clear the whole depth buffer");
 
-	// ------------------------------------------- 8. GL combiner shader path (P1-6/P1-7 B03)
+	// ------------------------------------------- 8. GL combiner shader path
 	TEST_SECTION("combiner shader path: portable fog, projective Q and honest link failure");
 	// 8a. Independent perspective fog through the combiner shader. This runs
 	// before the projective assertion so a fog failure is never masked by the
@@ -576,7 +576,7 @@ int main()
 	// factor 0.5, so white fog and the green texel mix to (144, 224, 160).
 	// The fixed-function fog stage does not run with a fragment shader, so
 	// the shader evaluates the fog from eye-space depth reconstructed from
-	// the projection matrix (B03; native Mesa 26.3.2 drops gl_FogFragCoord).
+	// the projection matrix (native Mesa 26.3.2 drops gl_FogFragCoord).
 	LPDIRECT3DTEXTURE9 split = nullptr;
 	TEST_ASSERT(SUCCEEDED(D3DXCreateTexture(d3d, 8, 8, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &split)) &&
 				split != nullptr);
@@ -719,7 +719,7 @@ int main()
 	unsetenv("OPENMT2_GL_COMBINE_FAIL");
 	split->Release();
 
-	// ------------------------------------------- 9. upload failure propagation (P1-6 B04)
+	// ------------------------------------------- 9. upload failure propagation
 	TEST_SECTION("a rejected texture upload fails through UnlockRect");
 	{
 		const RenderCaps caps = Platform_GetRenderBackend().Caps();

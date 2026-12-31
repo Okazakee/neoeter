@@ -68,27 +68,27 @@ namespace eterbase
 				bool Readback(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
 							  uint32_t* outArgb) override;
 
-				// Test diagnostics (B05): pending-destroy flush accounting.
+				// Test diagnostics: pending-destroy flush accounting.
 				uint64_t PendingDestroyFlushedCount() const;
 				size_t PendingDestroyPendingCount() const;
-				// One-time submission lifetime counters (B05).
+				// One-time submission lifetime counters.
 				uint64_t OneTimeBuffersLeakedCount() const;
 				uint64_t OneTimeBuffersFreedCount() const;
-				// Upload/finalize terminal-latch and quarantine diagnostics (B05).
+				// Upload/finalize terminal-latch and quarantine diagnostics.
 				size_t QuarantinePendingCount() const;
 				static uint64_t QuarantineRetiredCount();
 				uint64_t UploadStagingWriteCount() const;
 				uint64_t UploadStagingReallocCount() const;
 				uintptr_t UploadStagingBufferHandle() const;
 				uint64_t OneTimeSubmitCount() const;
-				// Teardown classification counters (B05), static so they remain
+				// Teardown classification counters, static so they remain
 				// observable after Platform_ResetRenderBackend().
 				static uint64_t TeardownNormalCount();
 				static uint64_t TeardownDeviceLossCount();
 				static uint64_t TeardownUnprovenCount();
 				static size_t TeardownPendingItemsRemaining();
 
-				// Retained-quarantine ownership (B05.2): an unproven teardown
+				// Retained-quarantine ownership: an unproven teardown
 				// moves the backend owner (device, children and pending-destroy
 				// tuples) into a process-lifetime registry instead of deleting
 				// it, so a later proven wait can still drain it.
@@ -104,7 +104,7 @@ namespace eterbase
 				struct Impl;
 				Impl* m_impl = nullptr;
 				// Zero-initialized head of the process-lifetime retained-quarantine
-				// list (B05.2-A). Owners link intrusively, so the handoff on the
+				// list. Owners link intrusively, so the handoff on the
 				// unproven-teardown path performs no allocation and cannot throw.
 				static Impl*& RetainedHead();
 		};

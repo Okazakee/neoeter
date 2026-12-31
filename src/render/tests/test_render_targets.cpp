@@ -1,7 +1,7 @@
 // ============================================================================
-// test_render_targets.cpp - target state split and failure propagation (P1-7 B04)
+// test_render_targets.cpp - target state split and failure propagation
 // ============================================================================
-// Pins the three target states introduced by the B04 split:
+// Pins the three target states introduced by the target-state split:
 //   1. intentional storage-less seam texture: Clear/Draw succeed untouched;
 //   2. failed allocation (upload rejected) bound as colour target: Clear/Draw
 //      fail and the previously bound target contents stay unchanged;
@@ -208,7 +208,7 @@ int main()
 		TEST_ASSERT_MSG(SUCCEEDED(d3d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, q.data(),
 													  (UINT)sizeof(Vertex))),
 						"storage-less no-op target Draw must succeed untouched");
-		// B04a: a refused upload to the bound storage-less target turns it
+		// A refused upload to the bound storage-less target turns it
 		// into a failed target; the no-op path must not keep succeeding.
 		const RenderCaps caps = backend.Caps();
 		const uint32_t tooBig = caps.maxTextureSize ? caps.maxTextureSize * 2 + 1 : 0;
@@ -238,7 +238,7 @@ int main()
 
 	// 2. Failed allocation bound as a colour target: invalid target, fail
 	// Clear/Draw and keep target A unchanged. The invalid colour state must
-	// survive a compatible depth bind (B04).
+	// survive a compatible depth bind.
 	{
 		STATEMANAGER.BeginScene();
 		d3d->SetRenderTarget(0, surfA);
@@ -263,7 +263,7 @@ int main()
 													(UINT)sizeof(Vertex))),
 						"Draw on a failed-allocation target must fail");
 
-		// B04 witness: a valid, size-compatible depth bind must not clear the
+		// A valid, size-compatible depth bind must not clear the
 		// failed colour state (old colour attachment is still the valid one).
 		const RenderHandle depthTex = backend.CreateDepthTexture(32, 32);
 		TEST_ASSERT_MSG(depthTex.IsValid(), "valid depth texture must be created");
@@ -307,7 +307,7 @@ int main()
 	}
 
 	// 2b. A bound colour texture whose later upload is refused must become an
-	// invalid target even though its previous image still exists (B04).
+	// invalid target even though its previous image still exists.
 	{
 		STATEMANAGER.BeginScene();
 		d3d->SetRenderTarget(0, surfA);
@@ -332,7 +332,7 @@ int main()
 												  data.data(), data.size());
 		}
 		TEST_ASSERT_MSG(refused, "later oversize upload must be refused");
-		// B04b: an accepted retry upload on the still-bound colour target
+		// An accepted retry upload on the still-bound colour target
 		// must not clear the latched colour failure; only an explicit
 		// successful colour rebind does. Same uniform 0xFF404040 bytes as
 		// the current target content, so the pixel control stays valid.
@@ -360,7 +360,7 @@ int main()
 						"refused upload on the bound colour target must not change its pixels");
 		std::printf("[info] %s refused_late_upload kept target hash=0x%08x\n", rendererTag, liveHash);
 		// Explicit successful colour rebind on the same texture clears the
-		// latched failure and restores rendering (B04b recovery).
+		// latched failure and restores rendering.
 		backend.BindRenderTarget(live);
 		TEST_ASSERT_MSG(backend.Clear(D3DCLEAR_TARGET, kTargetA, 1.0f, 0),
 						"explicit successful colour rebind must restore the target");
@@ -380,7 +380,7 @@ int main()
 		STATEMANAGER.EndScene();
 	}
 
-	// 3a. Mip-chain colour target: VK rejects it (documented exception, B04);
+	// 3a. Mip-chain colour target: VK rejects it (documented exception);
 	// GL/GLES accept it (level 0 attachment).
 	{
 		STATEMANAGER.BeginScene();
@@ -512,7 +512,7 @@ int main()
 	}
 
 	// 5. Explicit successful colour rebind restores the target after a failed
-	// colour bind plus valid depth bind (green witness for B04).
+	// colour bind plus valid depth bind (witness).
 	{
 		STATEMANAGER.BeginScene();
 		d3d->SetRenderTarget(0, surfA);
