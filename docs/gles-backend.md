@@ -83,7 +83,7 @@ the GL default and depth comparisons differ.
   0. A storage-less seam texture is the documented no-op target (Clear/Draw
   succeed untouched); a failed upload/allocation, an incomplete FBO or a
   colour/depth size mismatch leaves the target invalid: Clear/Draw return false
-  (façade E_FAIL) and leave other targets untouched (B04). Same contract in GL
+  (façade E_FAIL) and leave other targets untouched. Same contract in GL
   and `RenderBackend.h`.
 - **Clear**: `glClear` over the whole bound target; depth write is forced on for
   the clear. D3D9 clear rects are ignored and `D3DCLEAR_STENCIL` is a no-op (no
@@ -164,14 +164,16 @@ VK: in a GLES build `OffscreenGL` creates an EGL surfaceless ES 3 context and
 the same scenes and goldens run. Images and commands for the suite are in
 `src/render/tests/README.md`.
 
-## Results
+## Recorded software test results
 
 | Check | Result |
 |---|---|
-| `render_golden` (llvmpipe, 160x120, 60 scenes) | 60/60, raw hashes equal to GL except the two `[EXC]` fill-mode scenes |
+| `render_golden` (llvmpipe, 160x120, 60 scenes) | 58 passing, 2 documented `[EXC]` fill-mode fallbacks |
 | `render_caps`, `render_capacity`, `render_pins` | pass, hashes equal to GL/VK |
-| E06 testroom 9 scenarios, E07 13 scenarios | 27/27 and 39/39 |
-| real-game 30 s run vs GL (1024x768) | mean max-channel delta ~0.15, ~600 pixels above 8 |
+| Offline testroom default suite (software rendering, earlier integration snapshot) | 13/13 per backend |
+
+
+The hardware golden baseline can differ from software-rendered images. These results do not establish full hardware parity or performance equivalence.
 
 ## References
 

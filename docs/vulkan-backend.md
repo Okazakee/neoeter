@@ -180,7 +180,7 @@ the validation layer.
   layer actually loaded. `vulkan_present_validation` and
   `vulkan_present_resize_validation` cover the same-layout reopen and the
   resize/reacquire path.
-- **Frame errors (B05)**: the drain at the start of `BeginFrame`, the frame
+- **Frame errors**: the drain at the start of `BeginFrame`, the frame
   submit and the final `Present` wait propagate their `VkResult`. A failed
   drain, acquire (non-OUT_OF_DATE), record, recreate or present latches
   `frameFailed`: every later BeginFrame/Clear/Draw/Readback/Present returns
@@ -275,12 +275,12 @@ VK_LOADER_DRIVERS_SELECT='lvp_icd*' build-vk/src/neoeter/render/tests/test_rende
 build-vk/src/neoeter/render/tests/test_render_golden
 ```
 
-The VK build needs the Vulkan headers (`openmt2-devkit-w5:local`); the
-validation and presentation tests need the headless image
-(`openmt2-devkit-headless:local`, `VK_LAYER_KHRONOS_validation` + Xvfb). The
-exact image and CTest commands are in `src/render/tests/README.md`.
+The Vulkan build requires Vulkan headers and a GLSL-to-SPIR-V compiler.
+Validation and presentation tests additionally require the Khronos validation
+layer and a display (Xvfb for headless tests). See
+[renderer test instructions](../src/render/tests/README.md).
 
-## Results
+## Recorded software test results
 
 60 synthetic golden scenes, 160x120, GL/VK/GLES raw pixel hashes equal on 57
 scenes on the pinned software stack; the 3 coverage-edge exceptions are
@@ -295,18 +295,12 @@ GL/VK) and `fill_point` (GLES polygon-mode `[EXC]`, see
 | `render_golden_validation` (Khronos validation, headless image) | 0 `VUID` / validation lines |
 | `vulkan_present`, `vulkan_present_validation`, `vulkan_present_resize` | pass (Xvfb, headless image) |
 | `render_caps`, `render_capacity`, `render_pins` | pass |
-| E06 testroom 9 scenarios, E07 13 scenarios | 27/27 and 39/39 |
+| Offline testroom default suite (earlier integration snapshot) | 13/13 per backend |
 
-The real-game 30 s run against GL (1024x768, back-to-back VM software runs,
-0 exhaustion lines) leaves a mean max-channel delta of 0.566 with 1765 pixels
-above 8 for GLES and 1.159 with 5368 pixels for VK; the reference frames were
-33.7 s (GLES) and 69.0 s (VK) apart. The VM scene drifts over wall-clock time,
-so unsynchronized samples are not deterministic regressions: an old-vs-new GL
-control compared frames 701.2 s (~11m41s) apart and differed by 9.63 / 556421
-pixels, and old-vs-old GL controls also move (1.39 / 1437 pixels, 110.4 s
-apart). These samples do not isolate lighting as the cause of every differing
-pixel. Older game figures (P1-7 VK 0.1744 / 3057, GLES 0.2026 / 2474; earlier
-~0.26 / ~3.4k) are historical samples, not comparable baselines.
+Real-game smoke runs also completed on the VM. Frames captured at different
+wall-clock times are not deterministic visual comparisons; no matched-workload
+performance conclusion follows from those runs. Hardware-driver differences
+must be investigated separately.
 
 ## Shared with the GLES backend
 

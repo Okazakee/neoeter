@@ -29,7 +29,7 @@ build/src/EterLib/tests/test_render_golden --update
 compares decoded pixels so driver rounding does not create noise.
 
 Use `scripts/render-diff.sh <reference-dir> <rendered-dir>` from the devkit to
-compare two render directories (also used by T3.2 and T5.4).
+compare two render directories.
 
 ## Pinned environment
 
@@ -42,7 +42,7 @@ compare two render directories (also used by T3.2 and T5.4).
 | EGL | surfaceless platform (`EGL_PLATFORM_SURFACELESS_MESA`) |
 
 Bumping Mesa or the target size invalidates every golden: update them in the
-same commit and call that out in the task evidence.
+same commit and call that out in the change description.
 
 ## Scenes
 
@@ -72,7 +72,7 @@ new frame (the FNV hash the test prints as `raw=`).
 | 2026-12-29 | `texture_modulate` | `0b3242d578eb978b` | `b45d7fb33256938b` | 160 of 19200 px (x = 20 and x = 35), max delta 100 |
 | 2026-12-29 | `texture_wrap` | `097096656122994b` | `c9d13580ff1d25b3` | 504 of 19200 px (x = 10 and y = 30, 45, 90), max delta 220 |
 
-Both scenes are unchanged since they were authored (TA.4, `311c15c`); the drift
+Both scenes are unchanged since they were authored (`311c15c`); the drift
 is sub-texel rounding at exact texel boundaries, not a scene or state change:
 
 - `texture_modulate`: columns 20 and 35 only (u = 0 and u = 1/8 of the 8x8
@@ -95,13 +95,12 @@ is sub-texel rounding at exact texel boundaries, not a scene or state change:
   buildable commit of the flattened tree (`a7a3faa`, 2026-10-31) through
   `2ea5292`. The pre-flatten history is a package import whose commits are
   partial trees (71-181 files), so the source change that produced the old
-  bytes sits inside the 2026-10-31 T1.7 seam refactor / flatten import
+  bytes sits inside the 2026-10-31 seam refactor / flatten import
   (`ac012c2`, `a7a3faa`) and cannot be bisected by build.
 - The two scenes carry no probe of their own (they pin coverage + palette);
   the parity evidence for the sampling paths is `checker_nearest`,
   `texture_clamp`, `texture_linear`, `texture_border`, `texture_mirror` and
   `texture_stage_samplers`, whose raw hashes match across GL, GLES and VK in
-  the P1-5 and P1-6 runs. Cross-backend raw equality is not universal: of the
-  35 scenes added in P1-1..P1-5, 32 are raw-equal on GL/GLES/VK and 3 differ
+  the recorded software runs. Cross-backend raw equality is not universal: three scenes differ
   at the raster coverage edge (`line_list`, `fill_wireframe`, `fill_point`;
   GLES runs the last two as documented `[EXC]` polygon-mode fallbacks).

@@ -90,7 +90,7 @@ Dev vs installed behaviour:
   `dist/share/neoeter/shaders/{gl,gles}` and mirror it to
   `dist/shaders/{gl,gles}`. The mirror is needed for the flat package layout
   (`dist/openmt2`): from `<exedir>/../share/...` the installed-prefix root would
-  resolve outside the package, while `dist/shaders` is root 1
+  resolve outside the package, while `dist/shaders` is the first executable-relative root
   (`<exedir>/shaders`). From-source builds install the component from the
   build tree; `--neoeter-prefix <prefix>` builds copy
   `<prefix>/share/neoeter/shaders` instead (the prefix is produced by
@@ -114,8 +114,9 @@ Dev vs installed behaviour:
 | GLES | `gles/shaders/dof.vert` | `s_vertexSource` in `backends/gles/GLESRenderBackend.cpp` |
 | GLES | `gles/shaders/dof.frag` | `s_fragmentSource` in `backends/gles/GLESRenderBackend.cpp` |
 
-The files hold the exact GLSL bytes of the former raw string literals (sha256
-verified against the removed literals). No inline GLSL source remains in the
+The extraction initially preserved the exact GLSL bytes of the former raw string
+literals (sha256 verified against the removed literals); subsequent shader fixes
+are maintained in the files. No inline GLSL source remains in the
 GL or GLES backend C++; the Vulkan backend stays on build-time SPIR-V files.
 
 ## Tests
